@@ -98,12 +98,10 @@ sudo apt-get install -y git ca-certificates
 git clone https://github.com/Amirtn9/radarsonarplus.git
 cd radarsonarplus
 
-# مقدار را با SHA چهل‌رقمی تأییدشده از انتشار رسمی جایگزین کنید.
-APPROVED_COMMIT='replace-with-approved-40-hex-sha'
-git fetch --no-tags origin "$APPROVED_COMMIT"
-git checkout --detach "$APPROVED_COMMIT"
-
-bash install.sh --check
+APPROVED_COMMIT='c8ac9aa5caa5e3737e8b431fd7bc5555246182ee'
+git fetch --no-tags origin "$APPROVED_COMMIT" &&
+git checkout --detach "$APPROVED_COMMIT" &&
+bash install.sh --check &&
 sudo bash install.sh --install
 ```
 
@@ -120,13 +118,12 @@ sudo bash install.sh
 اسکریپت مستقل فقط در صورت دریافت SHA چهل‌رقمیِ تأییدشده اجازه دریافت سورس را می‌دهد؛ شاخه شناور `main` به‌صورت پیش‌فرض پذیرفته نمی‌شود:
 
 ```bash
-export SONAR_RELEASE_COMMIT='replace-with-approved-40-hex-sha'
-wget "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh"
-chmod +x install.sh
-sudo -E ./install.sh --install
+SONAR_RELEASE_COMMIT='c8ac9aa5caa5e3737e8b431fd7bc5555246182ee'
+wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
+sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --install
 ```
 
-SHA را از انتشار رسمی/مخزن مورد اعتماد و از مسیر مستقل تأیید کنید. اگر سورس کامل و بررسی‌شده را از آرشیو انتشار دریافت کرده‌اید، نصب‌کننده محلی را اجرا کنید؛ مسیر Bootstrap استفاده نمی‌شود.
+دستور بالا برای نصب تازه است. برای ارتقای نصب موجود، در خط آخر از `--update` استفاده کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید. برای نصب نسخه‌ای دیگر، شناسهٔ کامل کامیت آن را از انتشار رسمی تأیید کنید. اگر سورس کامل و بررسی‌شده را از آرشیو انتشار دریافت کرده‌اید، نصب‌کننده محلی را اجرا کنید؛ مسیر Bootstrap استفاده نمی‌شود.
 
 ## اجرای پروژه
 
@@ -178,8 +175,10 @@ bash install.sh --help
 مخزن را خارج از مسیر نصب زنده (`/opt/radar-sonar`) نگه دارید. از پوشه Cloneشده:
 
 ```bash
-git pull --ff-only
-bash install.sh --check
+APPROVED_COMMIT='c8ac9aa5caa5e3737e8b431fd7bc5555246182ee'
+git fetch --no-tags origin "$APPROVED_COMMIT" &&
+git checkout --detach "$APPROVED_COMMIT" &&
+bash install.sh --check &&
 sudo bash install.sh --update
 ```
 
