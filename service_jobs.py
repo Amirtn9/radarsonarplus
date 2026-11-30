@@ -60,6 +60,12 @@ async def flush_notifications(context, pro=None):
             if not allowed:
                 await asyncio.to_thread(mark_notification,pro.db,ident,'skipped');continue
             prefs=await asyncio.to_thread(pro.preferences,uid)
+            server_preference = {'server_down': 'notify_server_down',
+                                 'recovery': 'notify_server_recovery'}.get(row['event_type'])
+            if server_preference:
+                legacy = await asyncio.to_thread(pro.db.get_setting, uid, 'down_alert_enabled')
+                if not prefs.get(server_preference, True) or (legacy or '1') != '1':
+                    await asyncio.to_thread(mark_notification,pro.db,ident,'skipped');continue
             if quiet_now(prefs):
                 await asyncio.to_thread(mark_notification,pro.db,ident,'quiet');continue
             from config_alerts import delivery_policy
@@ -71,8 +77,19 @@ async def flush_notifications(context, pro=None):
             rule_event={'config_down':'probe_failure','config_recovery':'recovery'}.get(row['event_type'],row['event_type'])
             if not await asyncio.to_thread(pro.should_notify,uid,rule_event):
                 await asyncio.to_thread(mark_notification,pro.db,ident,'skipped');continue
-            delivered=await send_notification(context,uid,f'{row["message"]}\nرویداد #{ident}',
-                                              'configs' if row['event_type'].startswith('config_') else 'monitoring' if row['event_type'].startswith('service_') else 'servers',db=pro.db,event_key='outbox:'+str(ident))
+            event = row['event_type']
+            if event in ('server_down', 'config_down', 'config_recovery'):
+                usage = event
+            elif event == 'recovery':
+                usage = 'server_recovery'
+            elif event.startswith('config_'):
+                usage = 'configs'
+            elif event.startswith('service_'):
+                usage = 'monitoring'
+            else:
+                usage = 'servers'
+            delivered = await send_notification(context, uid, f'{row["message"]}\nرویداد #{ident}',
+                                                usage, db=pro.db, event_key='outbox:'+str(ident))
             if not delivered:
                 raise RuntimeError('NO_TELEGRAM_DESTINATION_DELIVERED')
         except Exception:

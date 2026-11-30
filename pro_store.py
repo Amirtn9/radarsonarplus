@@ -53,6 +53,11 @@ SCHEMA = (
  CHECK(quiet_end IS NULL OR quiet_end BETWEEN 0 AND 23))""",
  """CREATE TABLE IF NOT EXISTS pro_migrations (version INTEGER PRIMARY KEY,applied_at TIMESTAMPTZ DEFAULT NOW())""",
  "ALTER TABLE pro_preferences ADD COLUMN IF NOT EXISTS timezone VARCHAR(64) NOT NULL DEFAULT 'UTC'",
+ """ALTER TABLE pro_preferences
+    ADD COLUMN IF NOT EXISTS notify_server_down BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS notify_server_recovery BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS server_failure_threshold SMALLINT
+        CHECK (server_failure_threshold BETWEEN 1 AND 10)""",
  """CREATE TABLE IF NOT EXISTS pro_server_monitor_state (
  owner_id BIGINT NOT NULL, server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
  consecutive_failures INTEGER NOT NULL DEFAULT 0,
@@ -252,17 +257,20 @@ class ProStore:
     def record_server_observation(self,owner,sid,online,threshold,name,detail='',notify=True):
         """Single-transaction state/incident/outbox update survives restarts.
 
-        Keeps the existing DOWN_RETRY_LIMIT threshold; no remote commands.
+        Uses the supplied threshold as the default for workspaces without an override.
         Notification delivery is delegated to the same persistent outbox.
         """
         threshold=max(1,int(threshold))
         with self.db.get_connection() as (conn,cur):
             cur.execute('''INSERT INTO pro_server_monitor_state(owner_id,server_id)
                 VALUES(%s,%s) ON CONFLICT(owner_id,server_id) DO NOTHING''',(owner,sid))
-            cur.execute('''SELECT consecutive_failures,last_status,generation FROM pro_server_monitor_state
-                WHERE owner_id=%s AND server_id=%s FOR UPDATE''',(owner,sid))
+            cur.execute('''SELECT consecutive_failures,last_status,generation,
+                (SELECT server_failure_threshold FROM pro_preferences WHERE owner_id=%s) AS threshold
+                FROM pro_server_monitor_state WHERE owner_id=%s AND server_id=%s FOR UPDATE''',
+                (owner,owner,sid))
             previous=cur.fetchone()
             if not previous:raise ValueError('Server monitor state unavailable')
+            threshold = previous.get('threshold') or threshold
             previous_fail=int(previous['consecutive_failures'])
             count=0 if online else min(2147483647,previous_fail+1)
             was_down=previous['last_status']=='down'
@@ -287,13 +295,23 @@ class ProStore:
                     AND kind='server_down' AND status<>'resolved' ''',(owner,sid))
             if event and notify:
                 from logging_config import redact
-                message=(f'❌ قطع ارتباط با سرور {str(name)[:120]}\n{redact(str(detail))[:160]}'
-                         if event=='failure' else
-                         f'✅ اتصال سرور {str(name)[:120]} دوباره برقرار شد.')
+                server_label = f"سرور: {' '.join(redact(str(name)).split())[:120]} (#{sid})"
+                if event == 'failure':
+                    reason = ' '.join(redact(str(detail or '')).split())[:160]
+                    message = (f'🚨 قطع ارتباط با سرور\n{server_label}\n'
+                               f'تعداد بررسی ناموفق متوالی: {count}')
+                    if reason:
+                        message += f'\nجزئیات آخرین بررسی: {reason}'
+                else:
+                    message = f'✅ اتصال سرور دوباره برقرار شد\n{server_label}'
                 cur.execute('''INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
-                    VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING''',
+                    SELECT %s,%s,%s,%s
+                    WHERE COALESCE((SELECT CASE WHEN %s THEN notify_server_down
+                                               ELSE notify_server_recovery END
+                                    FROM pro_preferences WHERE owner_id=%s), TRUE)
+                    ON CONFLICT(event_key) DO NOTHING''',
                     (owner,f'server:{sid}:{generation}',
-                     'server_down' if event=='failure' else 'recovery',message))
+                     'server_down' if event=='failure' else 'recovery',message,event=='failure',owner))
             conn.commit()
         if event=='failure':
             try:
@@ -356,12 +374,20 @@ class ProStore:
     def preferences(self,actor,owner=None):
         owner=self.workspace(actor,owner)
         row=self.db.execute('SELECT * FROM pro_preferences WHERE owner_id=%s',(owner,),fetch='one')
-        return dict(row) if row else {'owner_id':owner,'daily_digest':False,'multi_probe':False,'quiet_start':None,'quiet_end':None,'timezone':'UTC'}
+        return dict(row) if row else {'owner_id':owner,'daily_digest':False,'multi_probe':False,'quiet_start':None,'quiet_end':None,'timezone':'UTC',
+                                          'notify_server_down':True,'notify_server_recovery':True,'server_failure_threshold':None}
 
     def set_preference(self,actor,owner,key,val):
         self.require(actor,owner,write=True)
-        if key not in ('daily_digest','multi_probe','quiet_start','quiet_end','timezone'):raise ValueError('Unknown setting')
-        if key == 'timezone':
+        if key not in ('daily_digest','multi_probe','quiet_start','quiet_end','timezone',
+                       'notify_server_down','notify_server_recovery','server_failure_threshold'):
+            raise ValueError('Unknown setting')
+        if key in ('notify_server_down','notify_server_recovery') and not isinstance(val,bool):
+            raise ValueError('Notification preference must be a boolean')
+        if key == 'server_failure_threshold':
+            if val is not None and (type(val) is not int or not 1 <= val <= 10):
+                raise ValueError('Server failure threshold must be an integer between 1 and 10')
+        elif key == 'timezone':
             from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
             if not isinstance(val,str) or len(val)>64:
                 raise ValueError('Invalid timezone')

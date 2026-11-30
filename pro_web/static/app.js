@@ -310,7 +310,29 @@ window.addEventListener('sonar:logs-cleared',()=>{auditRevision++;$('audit-list'
 async function loadAudit(){const version=++auditRevision;const host=$('audit-list');host.replaceChildren(elem('p','در حال دریافت...','muted'));
  try{const result=await request('/api/audit');if(version!==auditRevision)return;host.replaceChildren();if(!result.length)host.append(elem('p','تاریخچه‌ای ثبت نشده است.','muted'));result.forEach(row=>host.append(simpleEntry((window.SonarExperience?.eventName(row.event)||row.event)+' | '+row.target,'کاربر '+row.actor_id+' • '+new Date(window.SonarTelemetry.time(row.created_at)).toLocaleString('fa-IR'))));}
  catch(e){host.replaceChildren(elem('p',e.message,'bad'));}}
-async function loadPreferences(){window.SonarConfigAlerts?.load();try{const p=await request('/api/preferences');$('daily_digest').checked=!!p.daily_digest;$('multi_probe').checked=!!p.multi_probe;const rules=await request('/api/rules');const host=$('rule-list');host.replaceChildren();if(!rules.length)host.append(elem('p','قانون هشدار اختصاصی ثبت نشده است.','muted'));rules.forEach(r=>host.append(simpleEntry(r.event,r.action+' | '+(r.enabled?'فعال':'غیرفعال'))));}catch(e){toast(e.message);}}
+async function loadPreferences(){
+ window.SonarConfigAlerts?.load();
+ try {
+  const prefs=await request('/api/preferences');
+  $('daily_digest').checked=!!prefs.daily_digest;
+  $('multi_probe').checked=!!prefs.multi_probe;
+  for (const key of ['notify_server_down','notify_server_recovery']) {
+   $(key).checked=prefs[key]!==false;
+   $(key).disabled=false;
+  }
+  const threshold=$('server_failure_threshold');
+  threshold.value=prefs.server_failure_threshold??'';
+  threshold.defaultValue=threshold.value;
+  threshold.disabled=false;
+  const rules=await request('/api/rules');
+  const host=$('rule-list');
+  host.replaceChildren();
+  if(!rules.length)host.append(elem('p','قانون هشدار اختصاصی ثبت نشده است.','muted'));
+  rules.forEach(r=>host.append(simpleEntry(r.event,r.action+' | '+(r.enabled?'فعال':'غیرفعال'))));
+ } catch (error) {
+  toast(error.message);
+ }
+}
 async function loadHealth(){if(!state.admin)return;window.SonarLogs?.load(true);const host=$('health-output');host.textContent='در حال بررسی سلامت...';try{const data=await request('/api/diagnostics/health');host.textContent=JSON.stringify(data,null,2);}catch(e){host.textContent=e.message;}}
 async function supportZip(){const days=Number($('diagnostic-days')?.value||7),remote=$('diagnostic-remote')?.checked!==false;try{$('download-btn').disabled=true;toast(`در حال جمع‌آوری لاگ کامل ${days*24} ساعت اخیر...`);const result=await request(`/api/diagnostics/bundle?days=${days}&include_remote=${remote}`,{raw:true});const blob=await result.blob();const url=URL.createObjectURL(blob);const a=elem('a');a.href=url;a.download=`sonar-v6.9-full-logs-${days*24}h.zip`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('ZIP آماده شد؛ فایل‌های اصلی روی سرور حذف یا تغییر نکرده‌اند.');}catch(e){toast(e.message);}finally{$('download-btn').disabled=false;}}
 async function drawTrend(item){
@@ -332,7 +354,36 @@ $('incident-status-filter')?.addEventListener('change',e=>{state.incidentStatus=
 $('prev').onclick=()=>{if(state.index>1){state.index--;loadList();}};$('next').onclick=()=>{if(!$('next').disabled){state.index++;loadList();}};
 let searchDebounce;$('search').addEventListener('input',event=>{clearTimeout(searchDebounce);searchDebounce=setTimeout(()=>{state.search=event.target.value;state.index=1;loadList();},300);});
 if($('team-form'))$('team-form').onsubmit=async e=>{e.preventDefault();try{await jsonPost('/api/team',{member:Number($('member-id').value),role:$('member-role').value});toast('دسترسی بروزرسانی شد');loadTeam();}catch(err){toast(err.message);}};
-for(const key of ['daily_digest','multi_probe'])$(key).onchange=async e=>{try{await jsonPost('/api/preferences',{key,value:e.target.checked});toast('تنظیمات ذخیره شد');}catch(err){e.target.checked=!e.target.checked;toast(err.message);}};
+$('server_failure_threshold').onchange = async ({target}) => {
+  if (!target.reportValidity()) return;
+  const value = target.value === '' ? null : target.valueAsNumber;
+  target.disabled = true;
+  try {
+    await jsonPost('/api/preferences', {key: target.id, value});
+    target.defaultValue = target.value;
+    toast('تنظیمات ذخیره شد');
+  } catch (error) {
+    target.value = target.defaultValue;
+    toast(error.message);
+  } finally {
+    target.disabled = false;
+  }
+};
+for (const key of ['daily_digest', 'multi_probe', 'notify_server_down', 'notify_server_recovery']) {
+  $(key).onchange = async ({target}) => {
+    const checked = target.checked;
+    target.disabled = true;
+    try {
+      await jsonPost('/api/preferences', {key, value: checked});
+      toast('تنظیمات ذخیره شد');
+    } catch (error) {
+      target.checked = !checked;
+      toast(error.message);
+    } finally {
+      target.disabled = false;
+    }
+  };
+}
 $('rule-form')?.addEventListener('submit',async e=>{e.preventDefault();const btn=e.submitter;if(btn)btn.disabled=true;try{await jsonPost('/api/console/rules',{event:$('rule-event').value,action:$('rule-action').value,enabled:$('rule-enabled').value==='true'});toast('قانون ثبت شد');await loadPreferences();}catch(err){toast(err.message);}finally{if(btn)btn.disabled=false;}});
 $('health-btn').onclick=loadHealth;$('download-btn').onclick=supportZip;$('trend-close').onclick=()=>$('trend').close();
 async function boot(){

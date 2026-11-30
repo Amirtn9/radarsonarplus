@@ -46,8 +46,13 @@ async def send_notification(context, owner, text, usage, *, parse_mode=None, db=
     # Both report schedulers share the user's single «گزارش‌ها» destination.
     usage = 'report' if usage in ('config_report','server_report') else usage
     category={'down':'alerts','resource':'servers','expiry':'servers','config_report':'configs','server_report':'servers','service':'monitoring'}.get(usage,usage)
-    channels=[row for row in channels if row.get('enabled',True)]
-    selected=[row for row in channels if any(value in ('all',usage,category) for value in (row.get('categories') or [row.get('usage_type')]))]
+    categories = {'all', usage, category}
+    if usage in ('server_down', 'server_recovery'):
+        categories.update(('servers', 'alerts', 'down'))
+    elif usage in ('config_down', 'config_recovery'):
+        categories.update(('configs', 'alerts'))
+    selected = [row for row in channels if row.get('enabled', True)
+                and categories.intersection(row.get('categories') or [row.get('usage_type')])]
     targets = {(int(row['chat_id']), int(row.get('topic_id') or 0)) for row in selected}
     if not targets:
         targets = {(int(owner), 0)}

@@ -154,9 +154,12 @@ def _apply_metric(cur, row, prefs):
     now = datetime.now(timezone.utc)
     enabled = prefs['enabled'] and cid not in prefs['muted_config_ids']
     name = str(row['name'] or f'کانفیگ #{cid}')[:100]
-    label = f'{name} (#{cid})\nنقطه سنجش: {region}\nامتیاز: {score}/100'
+    label = f'کانفیگ: {name} (#{cid})\nنقطه سنجش: {region}\nامتیاز: {score}/100'
     if event and enabled and prefs['notify_recovery' if success else 'notify_down']:
-        message = ('✅ اتصال دوباره تأیید شد' if success else f'🚨 {failures} سنجش ناموفق متوالی') + '\n' + label
+        title = '✅ اتصال کانفیگ دوباره برقرار شد' if success else '🚨 قطعی کانفیگ در نقطه سنجش'
+        message = f'{title}\n{label}'
+        if not success:
+            message += f'\nتعداد سنجش ناموفق متوالی: {failures}'
         _enqueue(cur, row['owner_id'], f'config:{cid}:{metric}:{event}', event, message)
     # Compare against the last announced score, not every tiny intermediate step.
     if success and anchor is not None and abs(score - anchor) >= prefs['score_delta']:

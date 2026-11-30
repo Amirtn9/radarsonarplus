@@ -353,6 +353,57 @@ def test_web_miniapp_authentication_tenancy_and_pdf(isolated_database, monkeypat
     assert SHARED_EXECUTOR.submit(lambda: 42).result(timeout=5) == 42
 
 
+def test_server_alert_switches_are_independent_and_apply_to_queued_events(isolated_database):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    from service_jobs import flush_notifications
+
+    db, _ = isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Alerts')")
+    sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Edge','127.0.0.1') RETURNING id",
+                     fetch='one')['id']
+    pro = ProStore(db)
+    messages = []
+    db.execute('''INSERT INTO channels(owner_id,name,chat_id,usage_type,categories)
+                  VALUES(901,'Alerts',-901,'all',ARRAY['alerts'])''')
+
+    async def send_message(**kwargs):
+        messages.append(kwargs)
+
+    context = SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
+
+    assert pro.preferences(901)['notify_server_down']
+    with pytest.raises(ValueError):
+        pro.set_preference(901,901,'server_failure_threshold',0)
+    pro.set_preference(901,901,'server_failure_threshold',2)
+    assert pro.record_server_observation(901,sid,False,3,'Edge','timeout') == (None,1)
+    assert pro.record_server_observation(901,sid,False,3,'Edge','timeout') == ('failure',2)
+    pro.set_preference(901,901,'server_failure_threshold',None)
+    assert pro.record_server_observation(901,sid,False,2,'Edge','timeout') == (None,3)
+    message = db.execute("SELECT message FROM pro_notification_outbox WHERE event_type='server_down'",
+                         fetch='one')['message']
+    assert f'سرور: Edge (#{sid})' in message and 'timeout' in message
+    pro.set_preference(901,901,'notify_server_down',False)
+    asyncio.run(flush_notifications(context,pro))
+    assert not messages
+    assert db.execute("SELECT skipped_at FROM pro_notification_outbox WHERE event_type='server_down'",
+                      fetch='one')['skipped_at'] is not None
+    assert pro.record_server_observation(901,sid,True,2,'Edge') == ('recovery',0)
+    asyncio.run(flush_notifications(context,pro))
+    assert len(messages) == 1
+    assert messages[0]['chat_id'] == -901
+    assert 'اتصال سرور دوباره برقرار شد' in messages[0]['text']
+
+    pro.set_preference(901,901,'notify_server_recovery',False)
+    assert pro.record_server_observation(901,sid,False,1,'Edge') == ('failure',1)
+    assert pro.record_server_observation(901,sid,True,1,'Edge') == ('recovery',0)
+    assert db.execute('SELECT COUNT(*) n FROM pro_notification_outbox',fetch='one')['n'] == 2
+
+
 def test_config_alert_transitions_and_delivery_controls(isolated_database,monkeypatch):
     from pro_store import ProStore
     from schema_migrations import run_startup_migrations
@@ -376,6 +427,8 @@ def test_config_alert_transitions_and_delivery_controls(isolated_database,monkey
     events=db.execute('SELECT event_type,event_key,message FROM pro_notification_outbox ORDER BY id',fetch='all')
     assert [row['event_type'] for row in events]==['config_down','config_recovery']
     assert all('private-test-link' not in row['message'] for row in events)
+    assert 'قطعی کانفیگ در نقطه سنجش' in events[0]['message']
+    assert f'کانفیگ: WG egress (#{cid})' in events[0]['message']
     assert consume_metrics(db)==0
     # Exercise the actual persistent dispatcher with a synthetic Telegram sink.
     import asyncio

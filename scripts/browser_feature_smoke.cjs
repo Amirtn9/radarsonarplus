@@ -31,6 +31,24 @@ function launch(uid,ageSeconds=0){
   await page.waitForFunction(()=>!document.getElementById('ca-save').disabled);
   const explanation=page.locator('#ca-failure_threshold').locator('..').locator('.field-help');
   await explanation.locator('summary').click();assert.ok(await explanation.locator('p').isVisible());await explanation.locator('summary').click();
+  const serverDown = page.getByRole('checkbox', {name:'هشدار قطع ارتباط سرور'});
+  const serverRecovery = page.getByRole('checkbox', {name:'اعلان اتصال مجدد سرور'});
+  const saveServerPreference = page.waitForResponse(response =>
+   response.url().endsWith('/api/preferences') && response.request().method() === 'POST');
+  await serverDown.uncheck();
+  assert.ok((await saveServerPreference).ok());
+  const threshold = page.getByLabel('بررسی ناموفق متوالی برای هشدار سرور');
+  const saveThreshold = page.waitForResponse(response =>
+   response.url().endsWith('/api/preferences') && response.request().method() === 'POST');
+  await threshold.fill('4');
+  await threshold.press('Tab');
+  assert.ok((await saveThreshold).ok());
+  await page.reload();
+  await page.waitForFunction(() => !document.getElementById('notify_server_down').disabled);
+  assert.equal(await serverDown.isChecked(), false);
+  assert.equal(await serverRecovery.isChecked(), true);
+  assert.equal(await threshold.inputValue(), '4');
+  await page.waitForFunction(() => !document.getElementById('ca-save').disabled);
   await page.locator('#ca-notify_score').check();
   await page.locator('#ca-probe_interval_minutes').fill('5');
   await page.locator('#ca-score_delta').fill('15');
