@@ -389,29 +389,18 @@ purge_project() {
   purge_inventory
   [[ -t 0 && -t 1 ]] || die 'Full purge requires an interactive terminal; no files were removed.'
   local confirm='' answer='' remove_source=0 source_candidate=''
-  if command -v whiptail >/dev/null 2>&1; then
-    whiptail --title 'DANGER  |  FULL SONAR PURGE' --yesno       'This permanently deletes Sonar source, database, credentials, encryption keys, runtime state, logs and ALL local backups. It does not uninstall shared PostgreSQL/nginx packages or touch unrelated databases.' 18 78 || { warn 'Purge cancelled; no data was deleted.'; return 2; }
-    confirm="$(whiptail --title 'FINAL CONFIRMATION' --inputbox 'Type exactly: DELETE ALL SONAR DATA' 10 72 3>&1 1>&2 2>&3)" || { warn 'Purge cancelled; no data was deleted.'; return 2; }
-  else
-    warn 'IRREVERSIBLE: no backup will be retained. Project DB, secrets, keys, source, logs and backups will be deleted.'
-    read -r -p '  Continue? [y/N]: ' answer
-    [[ "$answer" =~ ^[Yy]$ ]] || { warn 'Purge cancelled; no data was deleted.'; return 2; }
-    read -r -p '  Type exactly DELETE ALL SONAR DATA: ' confirm
-  fi
+  warn 'IRREVERSIBLE: project database, secrets, keys, application, logs and backups will be deleted.'
+  read -r -p '  Continue? [y/N]: ' answer || answer=''
+  [[ "$answer" =~ ^[Yy]$ ]] || { warn 'Purge cancelled; no data was deleted.'; return 2; }
+  read -r -p '  Type exactly DELETE ALL SONAR DATA: ' confirm || confirm=''
   [[ "$confirm" == 'DELETE ALL SONAR DATA' ]] || die 'Confirmation did not match. Nothing was deleted.'
 
   # Only offer to remove the current checkout when it is clearly a project
   # directory under /root. Never remove /root itself or an arbitrary cwd.
   if [[ "$SOURCE_DIR" != "$APP_DIR" && "$SOURCE_DIR" == /root/* && "${SOURCE_DIR##*/}" =~ ^(radarsonarplus|radar-sonar|radarsonarplus-[A-Za-z0-9._-]+)$ && ! -L "$SOURCE_DIR" && "$(readlink -f -- "$SOURCE_DIR" 2>/dev/null || true)" == "$SOURCE_DIR" ]]; then
     source_candidate="$SOURCE_DIR"
-    if command -v whiptail >/dev/null 2>&1; then
-      whiptail --title 'SOURCE CHECKOUT' --yesno "Also delete this Git/source checkout?
-
-$source_candidate" 12 76 && remove_source=1 || true
-    else
-      read -r -p "  Also delete source checkout $source_candidate? [y/N]: " answer
-      [[ "$answer" =~ ^[Yy]$ ]] && remove_source=1 || true
-    fi
+    read -r -p "  Also delete source checkout $source_candidate? [y/N]: " answer || answer=''
+    [[ "$answer" =~ ^[Yy]$ ]] && remove_source=1 || true
   fi
 
   # Recheck the optional source checkout before deleting it.
@@ -649,7 +638,7 @@ PY
 install_deps() {
   say 'Installing operating-system dependencies (logs stored locally)'
   spinner_run 'Refreshing package repositories' run_logged_command env DEBIAN_FRONTEND=noninteractive apt-get update || die "apt update failed; $INSTALL_LOG"
-  spinner_run 'Installing OS prerequisites' run_logged_command env DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip python3-venv python3-dev build-essential libssl-dev libffi-dev git curl openssh-client ca-certificates tar postgresql postgresql-contrib libpq-dev libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core whiptail || die "Dependency installation failed; $INSTALL_LOG"
+  spinner_run 'Installing OS prerequisites' run_logged_command env DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip python3-venv python3-dev build-essential libssl-dev libffi-dev git curl openssh-client ca-certificates tar postgresql postgresql-contrib libpq-dev libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core || die "Dependency installation failed; $INSTALL_LOG"
   ensure_python_version
 }
 ask_new_credentials() {
@@ -1642,24 +1631,28 @@ uninstall_app() {
 }
 settings_menu() {
   while true; do
-    section 'SETTINGS  ·  Safe configuration'
-    printf '  13 Log verbosity\n  1  Telegram token / admin ID\n  2  Agent port\n  3  Web API port\n  4  Web domain / nginx\n  5  Obtain/renew HTTPS certificate\n  6  Global test concurrency\n  7  Per-user test concurrency\n  8  Database pool size\n  9  WS connection pool\n  10 Agent TLS: always enforced per node\n  11 Executor workers\n  12 Trust remote SSH host key\n  0  Back\n'
+    menu_group 'SETTINGS' \
+      '1' 'Telegram credentials' '2' 'Agent port' '3' 'Web API port' \
+      '4' 'Web domain and Nginx' '5' 'Renew HTTPS certificate' \
+      '6' 'Global test concurrency' '7' 'Per-user test concurrency' \
+      '8' 'Database pool size' '9' 'WebSocket pool size' '10' 'Agent TLS policy' \
+      '11' 'Executor workers' '12' 'Trust remote SSH host key' '13' 'Log verbosity' '0' 'Back'
     local a v domain email
     read -r -p '  Settings › ' a || return
     case "$a" in
-      1) run --credentials;;
-      2) read -r -p '  Agent port (1024–65535): ' v;run --set agent_port "$v";;
-      3) read -r -p '  Private Web API port: ' v;run --set SONAR_WEB_PORT "$v";;
-      4) read -r -p '  Domain (e.g. sonar.example.org): ' domain;run --domain "$domain";;
-      5) read -r -p '  Domain: ' domain;read -r -p '  ACME email (optional): ' email;run --tls "$domain" "$email";;
-      6) read -r -p '  Limit: ' v;run --set SONAR_GLOBAL_TEST_LIMIT "$v";;
-      7) read -r -p '  Limit: ' v;run --set SONAR_USER_TEST_LIMIT "$v";;
-      8) read -r -p '  Connections: ' v;run --set SONAR_DB_POOL_MAX "$v";;
-      9) read -r -p '  Per-node WS pool: ' v;run --set SONAR_WS_POOL_MAX "$v";;
+      1) run --credentials || true;;
+      2) read -r -p '  Agent port (1024–65535): ' v;run --set agent_port "$v" || true;;
+      3) read -r -p '  Private Web API port: ' v;run --set SONAR_WEB_PORT "$v" || true;;
+      4) read -r -p '  Domain (e.g. sonar.example.org): ' domain;run --domain "$domain" || true;;
+      5) read -r -p '  Domain: ' domain;read -r -p '  ACME email (optional): ' email;run --tls "$domain" "$email" || true;;
+      6) read -r -p '  Limit: ' v;run --set SONAR_GLOBAL_TEST_LIMIT "$v" || true;;
+      7) read -r -p '  Limit: ' v;run --set SONAR_USER_TEST_LIMIT "$v" || true;;
+      8) read -r -p '  Connections: ' v;run --set SONAR_DB_POOL_MAX "$v" || true;;
+      9) read -r -p '  Per-node WS pool: ' v;run --set SONAR_WS_POOL_MAX "$v" || true;;
       10) say 'WSS is mandatory per agent. Re-enroll agent to rotate its pinned certificate.';;
-      11) read -r -p '  Workers: ' v;run --set SONAR_EXECUTOR_WORKERS "$v";;
-      13) read -r -p '  Log level [DEBUG/INFO/WARNING/ERROR]: ' v;run --set SONAR_LOG_LEVEL "$v";;
-      12) read -r -p '  Remote SSH hostname or IP: ' domain;read -r -p '  SSH port [22]: ' v;run --trust-ssh "$domain" "${v:-22}";;
+      11) read -r -p '  Workers: ' v;run --set SONAR_EXECUTOR_WORKERS "$v" || true;;
+      13) read -r -p '  Log level [DEBUG/INFO/WARNING/ERROR]: ' v;run --set SONAR_LOG_LEVEL "$v" || true;;
+      12) read -r -p '  Remote SSH hostname or IP: ' domain;read -r -p '  SSH port [22]: ' v;run --trust-ssh "$domain" "${v:-22}" || true;;
       0) return;; *) warn 'Unknown setting.';;
     esac
   done
@@ -1670,103 +1663,55 @@ run() {
   (( rc == 0 )) || warn "Action failed (exit $rc). See logs and diagnostics."
   return "$rc"
 }
-ui_input() {
-  local title="$1" prompt="$2" default="${3:-}" value=''
-  if command -v whiptail >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
-    value="$(whiptail --title "$title" --inputbox "$prompt" 10 76 "$default" 3>&1 1>&2 2>&3)" || return 1
-  else
-    read -r -p "  $prompt " value || return 1
-    [[ -n "$value" ]] || value="$default"
-  fi
-  printf '%s' "$value"
-}
-menu_whiptail() {
-  local choice domain email action service path source
-  while true; do
-    choice="$(whiptail --title 'SONAR RADAR PRO 6.9.10' --backtitle 'Deployment  |  Operations  |  Recovery' \
-      --menu 'Select an operation. Destructive actions are clearly marked.' 24 88 16 \
-      '01' 'Install / Resume full stack (preserve existing data)' \
-      '02' 'Safe update (backup + rollback)' \
-      '03' 'Install / Repair Mini App panel' \
-      '04' 'Domain, Nginx and HTTPS setup' \
-      '05' 'Settings and Telegram credentials' \
-      '06' 'Service control' \
-      '07' 'Logs and live journal' \
-      '08' 'Create verified backup' \
-      '09' 'Restore database backup' \
-      '10' 'Diagnostics and health checks' \
-      '11' 'Preflight / source integrity check' \
-      '12' 'Uninstall application (keep DB and backups)' \
-      '13' 'Repair services and permissions' \
-      '14' 'Clean reset + reinstall (archive first)' \
-      '15' 'FULL PURGE: delete all Sonar data and EXIT' \
-      '16' 'Create redacted support bundle' \
-      '00' 'Exit' 3>&1 1>&2 2>&3)" || break
-    case "$choice" in
-      01) run --install;;
-      02) run --update;;
-      03) run --panel;;
-      04)
-        domain="$(ui_input 'DOMAIN / HTTPS' 'Domain name (FQDN): ' '')" || continue
-        email="$(ui_input 'DOMAIN / HTTPS' 'ACME email (optional): ' '')" || continue
-        run --wizard "$domain" "$email";;
-      05) settings_menu;;
-      06)
-        service="$(whiptail --title 'SERVICE CONTROL' --menu 'Choose service' 12 64 2 bot 'Telegram Bot' web 'Mini App API' 3>&1 1>&2 2>&3)" || continue
-        action="$(whiptail --title 'SERVICE CONTROL' --menu 'Choose action' 12 64 4 start 'Start' stop 'Stop' restart 'Restart' status 'Status' 3>&1 1>&2 2>&3)" || continue
-        if [[ "$service" == bot ]]; then service=sonar-bot; else service=sonar-web; fi
-        run --service "$service" "$action";;
-      07)
-        service="$(whiptail --title 'LOGS' --menu 'Select log stream' 16 68 6 bot 'Bot journal' web 'Web journal' all 'Bot + Web' errors 'Errors only' json 'JSON application log' install 'Installer log' 3>&1 1>&2 2>&3)" || continue
-        if whiptail --title 'LOGS' --yesno 'Follow logs live?' 8 56; then bash "$SOURCE_DIR/scripts/logs.sh" "$service" --follow; else bash "$SOURCE_DIR/scripts/logs.sh" "$service"; fi;;
-      08) run --backup;;
-      09) path="$(ui_input 'RESTORE DATABASE' 'Path to verified .dump file:' '')" || continue;run --restore "$path";;
-      10) run --doctor;;
-      11) run --check;;
-      12) run --uninstall;;
-      13) run --repair;;
-      14) run --clean-install;;
-      15) if run --purge; then break; fi;;
-      16) run --support;;
-      00) break;;
-    esac
+menu_group() {
+  local title="$1"
+  shift
+  printf '\n  %b── %s%b\n' "$C_BLUE" "$title" "$C_RESET"
+  while (( $# )); do
+    printf '  %b%s%b  %s\n' "$C_WHITE" "$1" "$C_RESET" "$2"
+    shift 2
   done
 }
+
 menu_text() {
-  local choice service action domain email path
+  local choice service action domain email path release
+  release="$(<"$SOURCE_DIR/VERSION")"
   while true; do
-    clear 2>/dev/null || true
-    printf '\n%b  ╭──────────────────────────────────────────────────────────────────────╮%b\n' "$C_BLUE" "$C_RESET"
-    printf '%b  │%b  SONAR RADAR PRO 6.9.10  ·  DEPLOYMENT & OPERATIONS CONSOLE             %b│%b\n' "$C_BLUE" "$C_WHITE" "$C_BLUE" "$C_RESET"
-    printf '%b  ╰──────────────────────────────────────────────────────────────────────╯%b\n' "$C_BLUE" "$C_RESET"
-    printf '  %-37s %-37s\n' 'INSTALL & UPDATE' 'OPERATIONS'
-    printf '  01  Install / Resume full stack     06  Service control\n'
-    printf '  02  Safe update                     07  Logs / live journal\n'
-    printf '  03  Mini App panel                  08  Create verified backup\n'
-    printf '  04  Domain / HTTPS                  09  Restore database backup\n'
-    printf '  05  Settings / credentials          10  Diagnostics / health\n'
-    printf '  ────────────────────────────────────────────────────────────────────────\n'
-    printf '  11  Preflight / source integrity\n  12  Uninstall application (keep DB and backups)\n  13  Repair services and permissions\n  14  Clean reset + reinstall (archive first)\n'
-    printf '%b  15  FULL PURGE: delete all Sonar data and EXIT%b\n' "$C_RED" "$C_RESET"
-    printf '  16  Create redacted support bundle\n  00  Exit\n\n'
-    read -r -p '  SONAR › ' choice || break
+    printf '\n  %b▰▰▰%b  %bSONAR RADAR PRO%b\n' "$C_BLUE" "$C_RESET" "$C_WHITE" "$C_RESET"
+    printf '       %bDeployment console · %s%b\n' "$C_DIM" "$release" "$C_RESET"
+    menu_group 'DEPLOY' \
+      '01' 'Install / resume full stack' '02' 'Update with backup' \
+      '03' 'Install / repair Mini App panel' '04' 'Domain and HTTPS' \
+      '05' 'Settings and credentials'
+    menu_group 'OPERATE' \
+      '06' 'Control services' '07' 'View logs or follow live' \
+      '10' 'Run diagnostics' '11' 'Verify source integrity' \
+      '13' 'Repair services' '16' 'Create redacted support bundle'
+    menu_group 'RECOVERY' '08' 'Create verified backup' '09' 'Restore database backup'
+    menu_group 'REMOVE OR RESET' \
+      '12' 'Uninstall app · keep database and backups' \
+      '14' 'Clean reset and reinstall · archive first'
+    printf '  %b15  Full purge · permanently delete Sonar data%b\n' "$C_RED" "$C_RESET"
+    printf '\n  %b00%b  Exit\n\n' "$C_DIM" "$C_RESET"
+    printf '  %bSONAR%b  Choose a number > ' "$C_BLUE" "$C_RESET"
+    read -r choice || break
     case "$choice" in
-      1|01) run --install;;
-      2|02) run --update;;
-      3|03) run --panel;;
-      4|04) read -r -p '  FQDN: ' domain;read -r -p '  ACME email (optional): ' email;run --wizard "$domain" "$email";;
+      1|01) run --install || true;;
+      2|02) run --update || true;;
+      3|03) run --panel || true;;
+      4|04) read -r -p '  FQDN: ' domain;read -r -p '  ACME email (optional): ' email;run --wizard "$domain" "$email" || true;;
       5|05) settings_menu;;
-      6|06) read -r -p '  Service [bot/web]: ' service;read -r -p '  Action [start/stop/restart/status]: ' action;case "$service" in bot) service=sonar-bot;;web) service=sonar-web;;esac;run --service "$service" "$action";;
-      7|07) read -r -p '  Logs [bot/web/all/errors/json/install]: ' service;[[ "$service" =~ ^(bot|web|all|errors|json|install)$ ]] || { warn 'Invalid log source';continue; };read -r -p '  Follow live? [y/N]: ' action;[[ "$action" =~ ^[Yy]$ ]] && bash "$SOURCE_DIR/scripts/logs.sh" "$service" --follow || bash "$SOURCE_DIR/scripts/logs.sh" "$service";;
-      8|08) run --backup;;
-      9|09) read -r -p '  Path to verified .dump: ' path;run --restore "$path";;
-      10) run --doctor;;
-      11) run --check;;
-      12) run --uninstall;;
-      13) run --repair;;
-      14) run --clean-install;;
+      6|06) read -r -p '  Service [bot/web]: ' service;read -r -p '  Action [start/stop/restart/status]: ' action;case "$service" in bot) service=sonar-bot;;web) service=sonar-web;;esac;run --service "$service" "$action" || true;;
+      7|07) read -r -p '  Logs [bot/web/all/errors/json/install]: ' service;[[ "$service" =~ ^(bot|web|all|errors|json|install)$ ]] || { warn 'Invalid log source';continue; };read -r -p '  Follow live? [y/N]: ' action;if [[ "$action" =~ ^[Yy]$ ]]; then bash "$SOURCE_DIR/scripts/logs.sh" "$service" --follow || true; else bash "$SOURCE_DIR/scripts/logs.sh" "$service" || true; fi;;
+      8|08) run --backup || true;;
+      9|09) read -r -p '  Path to verified .dump: ' path;run --restore "$path" || true;;
+      10) run --doctor || true;;
+      11) run --check || true;;
+      12) run --uninstall || true;;
+      13) run --repair || true;;
+      14) run --clean-install || true;;
       15) if run --purge; then break; fi;;
-      16) run --support;;
+      16) run --support || true;;
       0|00) break;;
       *) warn 'Unknown option.';;
     esac
@@ -1775,11 +1720,7 @@ menu_text() {
 }
 menu() {
   require_root
-  if [[ -t 0 && -t 1 ]] && command -v whiptail >/dev/null 2>&1; then
-    menu_whiptail
-  else
-    menu_text
-  fi
+  menu_text
 }
 
 case "${1:-}" in
@@ -1809,7 +1750,7 @@ case "${1:-}" in
   --purge) purge_project;;
   --help|-h) cat <<'USAGE'
 Sonar Radar Pro 6.9.10 | Deployment Manager
-  sudo bash install.sh                 Interactive whiptail/ANSI deployment console
+  sudo bash install.sh                 Interactive in-terminal deployment console
   sudo bash install.sh --check         Offline source and OS checks
   sudo bash install.sh --install       Fresh FULL installation: Bot + DB + Mini App
   sudo bash install.sh --update        Upgrade whole stack; archive code and DB

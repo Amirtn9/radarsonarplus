@@ -1,5 +1,4 @@
 from pathlib import Path
-import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +11,7 @@ def test_installer_exposes_full_purge_as_separate_exit_action():
                                  text=True, capture_output=True, timeout=10)
     assert help_result.returncode == 0
     assert '--purge' in help_result.stdout
-    assert "'15' 'FULL PURGE: delete all Sonar data and EXIT'" in text
+    assert "15  Full purge · permanently delete Sonar data" in text
     assert "15) if run --purge; then break; fi;;" in text
     assert "DELETE ALL SONAR DATA" in text
     assert "Purge cancelled; no data was deleted.'; return 2" in text
@@ -32,13 +31,19 @@ def test_purge_is_scoped_and_preserves_shared_services():
     assert 'systemctl stop "$SERVICE" "$WEB_SERVICE"' in purge
 
 
-def test_installer_ui_has_whiptail_and_safe_fallback():
+def test_inline_menu_keeps_output_and_returns_after_an_action_failure():
     text = SCRIPT.read_text('utf8')
-    assert 'menu_whiptail()' in text
-    assert 'menu_text()' in text
-    assert 'command -v whiptail' in text
-    assert 'menu_text\n  fi' in text
-    assert 'whiptail' in text.split('install_deps() {', 1)[1].split('\n}', 1)[0]
+    functions = text[text.index('menu_group() {'):text.index('\nmenu() {')]
+    result = subprocess.run(
+        ['bash', '-euc', 'SOURCE_DIR="$PWD"; C_BLUE= C_WHITE= C_RESET= C_DIM= C_RED=; '
+         'run() { printf "action: %s\\n" "$1"; return 1; }; ' + functions + '\nmenu_text'],
+        cwd=ROOT, input='11\n\n00\n', text=True, capture_output=True, timeout=10, check=True,
+    )
+    assert result.stdout.count('SONAR RADAR PRO') == 2
+    assert 'action: --check' in result.stdout
+    assert 'RECOVERY' in result.stdout
+    assert '\x1b' not in result.stdout
+    assert 'whiptail' not in text
 
 
 def test_systemd_start_limit_settings_are_in_unit_section():
