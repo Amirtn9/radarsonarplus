@@ -110,7 +110,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 22
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 23
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -149,7 +149,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -351,6 +351,31 @@ def test_web_miniapp_authentication_tenancy_and_pdf(isolated_database, monkeypat
     # Closing a web event loop must not shut down the process-wide bot pool.
     from runtime import SHARED_EXECUTOR
     assert SHARED_EXECUTOR.submit(lambda: 42).result(timeout=5) == 42
+
+
+def test_server_alert_preferences_upgrade_existing_installation(isolated_database, monkeypatch):
+    import schema_migrations
+    from pro_store import ProStore
+
+    db, _ = isolated_database
+    registry = schema_migrations._registry()
+    with monkeypatch.context() as previous_release:
+        previous_release.setattr(schema_migrations, '_registry', lambda: registry[:-1])
+        schema_migrations.run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Existing owner')")
+    db.execute("INSERT INTO pro_preferences(owner_id,daily_digest) VALUES(901,TRUE)")
+    sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
+                     fetch='one')['id']
+
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences']
+    store = ProStore(db)
+    preferences = store.preferences(901)
+    assert preferences['daily_digest'] and preferences['notify_server_down']
+    assert preferences['notify_server_recovery'] and preferences['server_failure_threshold'] is None
+    assert store.record_server_observation(901, sid, False, 1, 'Existing host') == ('failure', 1)
+    store.set_preference(901, 901, 'server_failure_threshold', 2)
+    assert schema_migrations.run_startup_migrations(db) == []
+    assert store.preferences(901)['server_failure_threshold'] == 2
 
 
 def test_server_alert_switches_are_independent_and_apply_to_queued_events(isolated_database):
@@ -867,7 +892,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]

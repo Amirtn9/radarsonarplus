@@ -53,11 +53,6 @@ SCHEMA = (
  CHECK(quiet_end IS NULL OR quiet_end BETWEEN 0 AND 23))""",
  """CREATE TABLE IF NOT EXISTS pro_migrations (version INTEGER PRIMARY KEY,applied_at TIMESTAMPTZ DEFAULT NOW())""",
  "ALTER TABLE pro_preferences ADD COLUMN IF NOT EXISTS timezone VARCHAR(64) NOT NULL DEFAULT 'UTC'",
- """ALTER TABLE pro_preferences
-    ADD COLUMN IF NOT EXISTS notify_server_down BOOLEAN NOT NULL DEFAULT TRUE,
-    ADD COLUMN IF NOT EXISTS notify_server_recovery BOOLEAN NOT NULL DEFAULT TRUE,
-    ADD COLUMN IF NOT EXISTS server_failure_threshold SMALLINT
-        CHECK (server_failure_threshold BETWEEN 1 AND 10)""",
  """CREATE TABLE IF NOT EXISTS pro_server_monitor_state (
  owner_id BIGINT NOT NULL, server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
  consecutive_failures INTEGER NOT NULL DEFAULT 0,
@@ -87,6 +82,16 @@ def install_schema(db=None):
         for stmt in SCHEMA:
             cur.execute(stmt)
         cur.execute('INSERT INTO pro_migrations(version) VALUES (5) ON CONFLICT DO NOTHING')
+        conn.commit()
+
+
+def install_server_alert_preferences(db):
+    with db.get_connection() as (conn, cur):
+        cur.execute("""ALTER TABLE pro_preferences
+            ADD COLUMN IF NOT EXISTS notify_server_down BOOLEAN NOT NULL DEFAULT TRUE,
+            ADD COLUMN IF NOT EXISTS notify_server_recovery BOOLEAN NOT NULL DEFAULT TRUE,
+            ADD COLUMN IF NOT EXISTS server_failure_threshold SMALLINT
+                CHECK (server_failure_threshold BETWEEN 1 AND 10)""")
         conn.commit()
 
 

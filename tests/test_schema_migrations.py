@@ -58,7 +58,6 @@ def install_modules(monkeypatch, events):
         monkeypatch.setitem(sys.modules, name, SimpleNamespace(**functions))
 
     for name, fn in (
-        ("pro_store", "install_schema"),
         ("enterprise_services", "install_schema"),
         ("enterprise_runtime", "install_runtime_schema"),
         ("subscription_health", "install_schema"),
@@ -77,6 +76,8 @@ def install_modules(monkeypatch, events):
         ("config_catalog", "install_schema"),
     ):
         module(name, **{fn: lambda db, name=name: events.append(name)})
+    module("pro_store", install_schema=lambda db: events.append("pro_store"),
+           install_server_alert_preferences=lambda db: events.append("server_alert_preferences"))
     module("web_login",install_schema=lambda db:events.append("web_login"),
            install_security_schema=lambda db:events.append("web_login_security"),
            install_session_schema=lambda db:events.append("web_session_columns"))
@@ -99,13 +100,13 @@ def test_bot_and_web_share_one_versioned_migration_ledger(monkeypatch):
     assert first == [
         "pro_store", "enterprise_services", "enterprise_runtime",
         "subscription_health", "web_login", "monitor_fleet",
-        "monitor_fleet_jobs", "agent_traffic", "service_monitor", "web_agent_jobs", "config_alerts", "log_management", "log_reliability", "web_login_security", "billing", "independent_quotas", "account_controls", "product_workflows", "web_session_columns", "operational_history", "config_catalog",
+        "monitor_fleet_jobs", "agent_traffic", "service_monitor", "web_agent_jobs", "config_alerts", "log_management", "log_reliability", "web_login_security", "billing", "independent_quotas", "account_controls", "product_workflows", "web_session_columns", "operational_history", "config_catalog", "server_alert_preferences",
     ]
     assert second == []
     assert events.count("recover_jobs") == 2
-    assert len([event for event in events if event != "recover_jobs"]) == 21
+    assert len([event for event in events if event != "recover_jobs"]) == 22
     assert db.applied[1] == "core_schema"
-    assert len(db.applied) == 22
+    assert len(db.applied) == 23
     assert db.locked is False
     assert any("pg_advisory_lock" in sql for sql, _ in db.sql)
     assert any("pg_advisory_unlock" in sql for sql, _ in db.sql)

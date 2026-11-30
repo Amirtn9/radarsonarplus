@@ -22,7 +22,7 @@ def _registry():
     from enterprise_runtime import install_runtime_schema
     from enterprise_services import install_schema as enterprise_services_schema
     from monitor_fleet import install_job_schema, install_schema as monitor_fleet_schema
-    from pro_store import install_schema as pro_store_schema
+    from pro_store import install_schema as pro_store_schema, install_server_alert_preferences
     from service_monitor import install_schema as service_monitor_schema
     from subscription_health import install_schema as subscription_health_schema
     from web_agent_jobs import install_schema as web_agent_jobs_schema
@@ -62,6 +62,7 @@ def _registry():
         (20, "web_session_columns", install_session_schema),
         (21, "operational_history", operational_history_schema),
         (22, "config_catalog", config_catalog_schema),
+        (23, "server_alert_preferences", install_server_alert_preferences),
     )
 
 
