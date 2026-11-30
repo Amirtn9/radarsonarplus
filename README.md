@@ -98,7 +98,7 @@ sudo apt-get install -y git ca-certificates
 git clone https://github.com/Amirtn9/radarsonarplus.git
 cd radarsonarplus
 
-APPROVED_COMMIT='c8ac9aa5caa5e3737e8b431fd7bc5555246182ee'
+APPROVED_COMMIT='f6e0db70f008d99d0f6c8e4bbd3a804457d054bc'
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
@@ -118,7 +118,7 @@ sudo bash install.sh
 اسکریپت مستقل فقط در صورت دریافت SHA چهل‌رقمیِ تأییدشده اجازه دریافت سورس را می‌دهد؛ شاخه شناور `main` به‌صورت پیش‌فرض پذیرفته نمی‌شود:
 
 ```bash
-SONAR_RELEASE_COMMIT='c8ac9aa5caa5e3737e8b431fd7bc5555246182ee'
+SONAR_RELEASE_COMMIT='f6e0db70f008d99d0f6c8e4bbd3a804457d054bc'
 wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
 sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --install
 ```
@@ -175,7 +175,7 @@ bash install.sh --help
 مخزن را خارج از مسیر نصب زنده (`/opt/radar-sonar`) نگه دارید. از پوشه Cloneشده:
 
 ```bash
-APPROVED_COMMIT='c8ac9aa5caa5e3737e8b431fd7bc5555246182ee'
+APPROVED_COMMIT='f6e0db70f008d99d0f6c8e4bbd3a804457d054bc'
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
