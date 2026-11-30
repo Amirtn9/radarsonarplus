@@ -4,6 +4,15 @@ from core import ServerMonitor
 from server_stats import StatsManager
 
 
+@pytest.mark.parametrize(('code','status'),[
+    ('AUTH_FAILED','Unknown'),('HOST_KEY_CHANGED','Unknown'),('SUDO_REQUIRED','Unknown'),
+    ('SSH_CONNECTION_REFUSED','Offline'),
+])
+def test_ssh_telemetry_distinguishes_probe_environment_from_unreachable_host(monkeypatch,code,status):
+    monkeypatch.setattr(ServerMonitor,'_run_ssh_command',lambda *args:(False,f'{code}: fixture'))
+    assert ServerMonitor.check_full_stats('127.0.0.1',22,'test','')['status']==status
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('response', [{'error':'timeout'}, {}, {'status':'Unknown'}])
 async def test_failed_or_incomplete_agent_response_is_not_online_or_zero(monkeypatch, response):

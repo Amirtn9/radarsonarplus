@@ -41,7 +41,8 @@ def test_report_filters_csv_and_actual_money_are_consistent(service):
     assert report['summary']['gross_sales']==200
     assert report['summary']['net_sales']==100
     assert report['summary']['wallet_refunds']==100
-    assert sum(r['orders'] for r in report['rows'])==2
+    assert report['summary']['orders']==2
+    assert sum(r['orders'] for r in report['rows'])==3
     assert sum(r['renewals'] for r in report['rows'])==1
     assert product.finances(901,user_id=903)['summary']['orders']==0
     assert product.finances(901,method='manual')['summary']['orders']==0

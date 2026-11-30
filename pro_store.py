@@ -222,102 +222,121 @@ class ProStore:
         return self.db.execute('SELECT tag,count(*) n FROM pro_tags WHERE owner_id=%s GROUP BY tag ORDER BY n DESC,tag LIMIT 40',(owner,),fetch='all')
 
     def record_metric(self,owner,config_id,region,ok,ping=None,jitter=None,down=None,up=None):
-        # FK-equivalent owner validation prevents cross-tenant metric injection.
-        if not self.resource(owner,'config',config_id):return False
-        self.db.execute('''INSERT INTO pro_metrics(owner_id,config_id,region,ok,ping,jitter,down_mbps,up_mbps)
+        with self.db.get_connection() as (conn,cur):
+            cur.execute('SELECT id FROM tunnel_configs WHERE owner_id=%s AND id=%s FOR NO KEY UPDATE',
+                        (owner,config_id))
+            if not cur.fetchone():
+                return False
+            cur.execute('''INSERT INTO pro_metrics(owner_id,config_id,region,ok,ping,jitter,down_mbps,up_mbps)
                            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)''',
                         (owner,config_id,str(region)[:80],bool(ok),ping,jitter,down,up))
+            conn.commit()
         return True
 
     def history(self,actor,config_id,owner=None,days=7):
         owner=self.workspace(actor,owner)
         if not self.resource(owner,'config',config_id):raise PermissionError('Unknown config')
         days=max(1,min(int(days),30))
-        return self.db.execute('''SELECT region,ok,ping,jitter,down_mbps,up_mbps,measured_at
-          FROM pro_metrics WHERE owner_id=%s AND config_id=%s AND measured_at>NOW()-(LEAST(%s,sonar_retention_days(owner_id))*INTERVAL '1 day')
-          ORDER BY measured_at DESC LIMIT 600''',(owner,config_id,days),fetch='all')
+        return self.db.execute('''SELECT m.region,m.ok,m.ping,m.jitter,m.down_mbps,m.up_mbps,m.measured_at
+          FROM pro_metrics m JOIN tunnel_configs c ON c.id=m.config_id AND c.owner_id=m.owner_id
+          WHERE m.owner_id=%s AND m.config_id=%s
+            AND (c.catalog_changed_at IS NULL OR m.measured_at>=c.catalog_changed_at)
+            AND m.measured_at>NOW()-(LEAST(%s,sonar_retention_days(m.owner_id))*INTERVAL '1 day')
+          ORDER BY m.measured_at DESC,m.id DESC LIMIT 600''',(owner,config_id,days),fetch='all')
 
     def rankings(self,actor,owner=None,limit=10):
         owner=self.workspace(actor,owner)
-        # Latest observation per region; use conservative values if no probe exists.
-        q='''SELECT c.id,c.name,c.last_status,c.last_ping,c.last_jitter,c.quality_score,
+        q='''SELECT c.id,c.name,c.last_status,c.last_ping,c.last_jitter,c.catalog_changed_at,
            m.region,m.ok,m.ping measured_ping,m.jitter measured_jitter
            FROM tunnel_configs c LEFT JOIN LATERAL (
              SELECT region,ok,ping,jitter FROM pro_metrics
-             WHERE owner_id=c.owner_id AND config_id=c.id ORDER BY measured_at DESC LIMIT 1
+             WHERE owner_id=c.owner_id AND config_id=c.id
+               AND (c.catalog_changed_at IS NULL OR measured_at>=c.catalog_changed_at)
+             ORDER BY measured_at DESC,id DESC LIMIT 1
            ) m ON TRUE WHERE c.owner_id=%s AND c.type IN ('single','sub_item','json')
            ORDER BY c.id DESC LIMIT 300'''
         rows=self.db.execute(q,(owner,),fetch='all')
         from pro_scoring import score_config
         results=[]
         for r in rows:
-            ok=r['ok'] if r['ok'] is not None else r['last_status']=='OK'
-            ping=r['measured_ping'] if r['measured_ping'] is not None else r['last_ping']
-            jitter=r['measured_jitter'] if r['measured_jitter'] is not None else r['last_jitter']
-            value=score_config(ping,jitter,ok)
+            if r['ok'] is not None:
+                ok,ping,jitter = r['ok'],r['measured_ping'],r['measured_jitter']
+            elif r['catalog_changed_at'] is None and r['last_status'] in ('OK','Fail'):
+                ok = r['last_status']=='OK'
+                ping,jitter = (r['last_ping'],r['last_jitter']) if ok else (None,None)
+            else:
+                ok = ping = jitter = None
+            value=score_config(ping,jitter,ok) if ok is not None else None
             results.append({'id':r['id'],'name':r['name'],'score':value,'ping':ping,'jitter':jitter,
-                            'status':r['last_status'],'region':r['region'] or 'legacy'})
-        return sorted(results,key=lambda r:r['score'],reverse=True)[:max(1,min(30,int(limit)))]
+                            'status':r['last_status'] if ok is not None else 'Unknown',
+                            'region':r['region'] or ('legacy' if ok is not None else None)})
+        return sorted(results,key=lambda r:r['score'] if r['score'] is not None else -1,
+                      reverse=True)[:max(1,min(30,int(limit)))]
 
     def record_server_observation(self,owner,sid,online,threshold,name,detail='',notify=True):
-        """Single-transaction state/incident/outbox update survives restarts.
-
-        Uses the supplied threshold as the default for workspaces without an override.
-        Notification delivery is delegated to the same persistent outbox.
-        """
-        threshold=max(1,int(threshold))
+        """Commit the stable state and alert from a definite or indeterminate sample."""
         with self.db.get_connection() as (conn,cur):
-            cur.execute('''INSERT INTO pro_server_monitor_state(owner_id,server_id)
-                VALUES(%s,%s) ON CONFLICT(owner_id,server_id) DO NOTHING''',(owner,sid))
-            cur.execute('''SELECT consecutive_failures,last_status,generation,
-                (SELECT server_failure_threshold FROM pro_preferences WHERE owner_id=%s) AS threshold
-                FROM pro_server_monitor_state WHERE owner_id=%s AND server_id=%s FOR UPDATE''',
-                (owner,owner,sid))
-            previous=cur.fetchone()
-            if not previous:raise ValueError('Server monitor state unavailable')
-            threshold = previous.get('threshold') or threshold
-            previous_fail=int(previous['consecutive_failures'])
-            count=0 if online else min(2147483647,previous_fail+1)
-            was_down=previous['last_status']=='down'
-            event=('recovery' if online and was_down else
-                   'failure' if not online and count>=threshold and not was_down else None)
-            status='up' if online else 'down' if was_down or count>=threshold else 'up'
-            generation=int(previous['generation'])+(1 if event else 0)
-            cur.execute('''UPDATE pro_server_monitor_state
-                SET consecutive_failures=%s,last_status=%s,generation=%s,
-                    last_checked_at=NOW(),last_online_at=CASE WHEN %s THEN NOW() ELSE last_online_at END
-                WHERE owner_id=%s AND server_id=%s''',
-                (count,status,generation,bool(online),owner,sid))
-            if event=='failure':
-                cur.execute('''INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
-                    VALUES(%s,'server',%s,'server_down',%s,'critical')
-                    ON CONFLICT(owner_id,resource_type,resource_id,kind) WHERE status<>'resolved'
-                    DO UPDATE SET occurrences=pro_incidents.occurrences+1,updated_at=NOW()''',
-                    (owner,sid,f'قطع ارتباط با {str(name)[:140]}'))
-            elif event=='recovery':
-                cur.execute('''UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),updated_at=NOW()
-                    WHERE owner_id=%s AND resource_type='server' AND resource_id=%s
-                    AND kind='server_down' AND status<>'resolved' ''',(owner,sid))
-            if event and notify:
-                from logging_config import redact
-                server_label = f"سرور: {' '.join(redact(str(name)).split())[:120]} (#{sid})"
-                if event == 'failure':
-                    reason = ' '.join(redact(str(detail or '')).split())[:160]
-                    message = (f'🚨 قطع ارتباط با سرور\n{server_label}\n'
-                               f'تعداد بررسی ناموفق متوالی: {count}')
-                    if reason:
-                        message += f'\nجزئیات آخرین بررسی: {reason}'
-                else:
-                    message = f'✅ اتصال سرور دوباره برقرار شد\n{server_label}'
-                cur.execute('''INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
-                    SELECT %s,%s,%s,%s
-                    WHERE COALESCE((SELECT CASE WHEN %s THEN notify_server_down
-                                               ELSE notify_server_recovery END
-                                    FROM pro_preferences WHERE owner_id=%s), TRUE)
-                    ON CONFLICT(event_key) DO NOTHING''',
-                    (owner,f'server:{sid}:{generation}',
-                     'server_down' if event=='failure' else 'recovery',message,event=='failure',owner))
+            event,count,generation=self.record_server_transition(cur,owner,sid,online,threshold,name,detail,notify)
             conn.commit()
+        self.publish_server_transition(event,owner,sid,name,generation)
+        return event,count
+
+    def record_server_transition(self,cur,owner,sid,online,threshold,name,detail='',notify=True):
+        """Apply the transition in the caller's observation transaction."""
+        threshold=max(1,int(threshold))
+        cur.execute('''INSERT INTO pro_server_monitor_state(owner_id,server_id)
+            VALUES(%s,%s) ON CONFLICT(owner_id,server_id) DO NOTHING''',(owner,sid))
+        cur.execute('''SELECT consecutive_failures,last_status,generation,
+            (SELECT server_failure_threshold FROM pro_preferences WHERE owner_id=%s) AS threshold
+            FROM pro_server_monitor_state WHERE owner_id=%s AND server_id=%s FOR UPDATE''',
+            (owner,owner,sid))
+        previous=cur.fetchone()
+        if not previous:raise ValueError('Server monitor state unavailable')
+        threshold = previous.get('threshold') or threshold
+        previous_fail=int(previous['consecutive_failures'])
+        count=min(2147483647,previous_fail+1) if online is False else 0
+        was_down=previous['last_status']=='down'
+        event=('recovery' if online and was_down else
+               'failure' if online is False and count>=threshold and not was_down else None)
+        status='down' if event=='failure' or (was_down and online is not True) else 'up'
+        generation=int(previous['generation'])+(1 if event else 0)
+        cur.execute('''UPDATE pro_server_monitor_state
+            SET consecutive_failures=%s,last_status=%s,generation=%s,
+                last_checked_at=NOW(),last_online_at=CASE WHEN %s THEN NOW() ELSE last_online_at END
+            WHERE owner_id=%s AND server_id=%s''',
+            (count,status,generation,bool(online),owner,sid))
+        if event=='failure':
+            cur.execute('''INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
+                VALUES(%s,'server',%s,'server_down',%s,'critical')
+                ON CONFLICT(owner_id,resource_type,resource_id,kind) WHERE status<>'resolved'
+                DO UPDATE SET occurrences=pro_incidents.occurrences+1,updated_at=NOW()''',
+                (owner,sid,f'قطع ارتباط با {str(name)[:140]}'))
+        elif event=='recovery':
+            cur.execute('''UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),updated_at=NOW()
+                WHERE owner_id=%s AND resource_type='server' AND resource_id=%s
+                AND kind='server_down' AND status<>'resolved' ''',(owner,sid))
+        if event and notify:
+            from logging_config import redact
+            server_label = f"سرور: {' '.join(redact(str(name)).split())[:120]} (#{sid})"
+            if event == 'failure':
+                reason = ' '.join(redact(str(detail or '')).split())[:160]
+                message = (f'🚨 قطع ارتباط با سرور\n{server_label}\n'
+                           f'تعداد بررسی ناموفق متوالی: {count}')
+                if reason:
+                    message += f'\nجزئیات آخرین بررسی: {reason}'
+            else:
+                message = f'✅ اتصال سرور دوباره برقرار شد\n{server_label}'
+            cur.execute('''INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+                SELECT %s,%s,%s,%s
+                WHERE COALESCE((SELECT CASE WHEN %s THEN notify_server_down
+                                           ELSE notify_server_recovery END
+                                FROM pro_preferences WHERE owner_id=%s), TRUE)
+                ON CONFLICT(event_key) DO NOTHING''',
+                (owner,f'server:{sid}:{generation}',
+                 'server_down' if event=='failure' else 'recovery',message,event=='failure',owner))
+        return event,count,generation
+
+    def publish_server_transition(self,event,owner,sid,name,generation):
         if event=='failure':
             try:
                 from enterprise_runtime import enqueue_webhook_event
@@ -325,23 +344,30 @@ class ProStore:
                                       event_key=f'server-offline:{sid}:{generation}')
             except Exception:
                 pass
-        return event,count
 
     def incident(self,owner,kind,rid,event,title,severity='warning',active=True):
         _resource_table(kind)
         if not self.resource(owner,kind,rid):return None
         with self.db.get_connection() as (conn,cur):
-            if active:
-                cur.execute('''INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
-                VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(owner_id,resource_type,resource_id,kind)
-                WHERE status <> 'resolved' DO UPDATE SET occurrences=pro_incidents.occurrences+1,
-                updated_at=NOW(),severity=EXCLUDED.severity RETURNING id,occurrences''',
-                (owner,kind,rid,event,title[:240],severity))
-            else:
-                cur.execute('''UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),updated_at=NOW()
-                     WHERE owner_id=%s AND resource_type=%s AND resource_id=%s AND kind=%s
-                     AND status<>'resolved' RETURNING id,occurrences''',(owner,kind,rid,event))
-            row=cur.fetchone();conn.commit()
+            row = self.write_incident(cur,owner,kind,rid,event,title,severity,active)
+            conn.commit()
+        self.publish_incident(row,owner,kind,rid,event,active)
+        return dict(row) if row else None
+
+    def write_incident(self,cur,owner,kind,rid,event,title,severity='warning',active=True):
+        if active:
+            cur.execute('''INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(owner_id,resource_type,resource_id,kind)
+            WHERE status <> 'resolved' DO UPDATE SET occurrences=pro_incidents.occurrences+1,
+            updated_at=NOW(),severity=EXCLUDED.severity RETURNING id,occurrences''',
+            (owner,kind,rid,event,title[:240],severity))
+        else:
+            cur.execute('''UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),updated_at=NOW()
+                 WHERE owner_id=%s AND resource_type=%s AND resource_id=%s AND kind=%s
+                 AND status<>'resolved' RETURNING id,occurrences''',(owner,kind,rid,event))
+        return cur.fetchone()
+
+    def publish_incident(self,row,owner,kind,rid,event,active):
         if row:
             try:
                 from enterprise_runtime import enqueue_webhook_event
@@ -350,7 +376,6 @@ class ProStore:
                     event_key=f'incident:{row["id"]}:{"open" if active else "resolved"}:{row.get("occurrences",1)}')
             except Exception:
                 pass
-        return dict(row) if row else None
 
     def incidents(self,actor,owner=None,status='open',limit=20):
         owner=self.workspace(actor,owner)

@@ -220,9 +220,10 @@ def test_failed_telegram_delivery_stays_retryable():
 def test_persisted_server_failures_generate_single_incident_per_transition():
     tree=ast.parse((ROOT/'pro_store.py').read_text())
     cls=next(item for item in tree.body if isinstance(item,ast.ClassDef) and item.name=='ProStore')
-    method=next(item for item in cls.body if isinstance(item,ast.FunctionDef) and item.name=='record_server_observation')
+    methods=[item for item in cls.body if isinstance(item,ast.FunctionDef)
+             and item.name in ('record_server_observation','record_server_transition')]
     scope={}
-    exec(compile(ast.Module(body=[method],type_ignores=[]),'pro_store.py','exec'),scope)
+    exec(compile(ast.Module(body=methods,type_ignores=[]),'pro_store.py','exec'),scope)
     events=[];commits=[];state=None
     class Cur:
         def __init__(self):self.last=''
@@ -243,6 +244,8 @@ def test_persisted_server_failures_generate_single_incident_per_transition():
     def get_connection():
         yield SimpleNamespace(commit=lambda:commits.append(1)),Cur()
     self=SimpleNamespace(db=SimpleNamespace(get_connection=get_connection))
+    self.record_server_transition=lambda *args:scope['record_server_transition'](self,*args)
+    self.publish_server_transition=lambda *args:None
     fn=scope['record_server_observation']
     assert fn(self,1,99,False,2,'My VPS',notify=True)==(None,1)
     assert fn(self,1,99,False,2,'My VPS',notify=True)==('failure',2)

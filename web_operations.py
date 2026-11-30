@@ -355,10 +355,8 @@ def make_router(store,actor,guarded,admin_id):
             except ValueError:raise HTTPException(status_code=400,detail='قالب کانفیگ معتبر نیست') from None
         def write():
             owner=store.workspace(uid);store.require(uid,owner,True)
-            row=store.db.execute('''UPDATE tunnel_configs SET name=%s,
-                link=COALESCE(%s,link),type=COALESCE(%s,type),config_revision=config_revision+1,
-                last_status=CASE WHEN %s IS NULL THEN last_status ELSE 'Unknown' END
-                WHERE id=%s AND owner_id=%s RETURNING id''',(body.name,link,body.kind,link,config_id,owner),fetch='one')
+            row=store.db.execute('''UPDATE tunnel_configs SET name=%s,link=COALESCE(%s,link),type=COALESCE(%s,type)
+                WHERE id=%s AND owner_id=%s RETURNING id''',(body.name,link,body.kind,config_id,owner),fetch='one')
             if not row:raise HTTPException(status_code=404,detail='کانفیگ یافت نشد')
             store.audit(owner,uid,'config.edit',str(config_id),'Configuration updated; link omitted')
         await guarded(write);return {'ok':True}

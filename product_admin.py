@@ -48,27 +48,27 @@ class Product:
         self.billing.admin(actor,'reports')
         start,end=window(start,end)
         params=(start,end,plan_id,plan_id,user_id,user_id,method,method)
-        where='''created_at>=%s AND created_at<%s AND (%s::bigint IS NULL OR plan_id=%s)
+        where='''occurred_at>=%s AND occurred_at<%s AND (%s::bigint IS NULL OR plan_id=%s)
           AND (%s::bigint IS NULL OR user_id=%s) AND (%s::text IS NULL OR method=%s)'''
         # A single SQL snapshot keeps totals, chart and campaigns consistent, even
         # when Database.get_connection has already set transaction-local actor data.
         query="""WITH filtered AS MATERIALIZED (
-          SELECT sonar_orders.*,EXISTS(SELECT 1 FROM sonar_orders old
-            WHERE old.user_id=sonar_orders.user_id AND old.status IN ('paid','refunded')
-            AND (old.created_at,old.id)<(sonar_orders.created_at,sonar_orders.id)) renewal
-          FROM sonar_orders WHERE """+where+"""), daily AS (
-          SELECT date_trunc('day',created_at AT TIME ZONE 'Asia/Tehran') bucket_day,
+          SELECT e.*,e.status='paid' AND EXISTS(SELECT 1 FROM sonar_orders old
+            WHERE old.user_id=e.user_id AND (old.paid_at,old.id)<(e.occurred_at,e.id)) renewal
+          FROM sonar_order_report_events e WHERE """+where+"""), daily AS (
+          SELECT date_trunc('day',occurred_at AT TIME ZONE 'Asia/Tehran') bucket_day,
             plan_id,method,status,COUNT(*) orders,SUM(amount) amount,
             COUNT(*) FILTER(WHERE renewal) renewals FROM filtered
             GROUP BY bucket_day,plan_id,method,status), campaigns AS (
           SELECT discount_code,COUNT(*) orders,SUM(amount) sales FROM filtered
             WHERE status='paid' AND discount_code IS NOT NULL GROUP BY discount_code)
-          SELECT (SELECT to_jsonb(s) FROM (SELECT COUNT(*) orders,
+          SELECT (SELECT to_jsonb(s) FROM (SELECT COUNT(DISTINCT id) orders,
             COUNT(*) FILTER(WHERE status='paid') paid_orders,
             COUNT(*) FILTER(WHERE status='pending') pending_orders,
             COUNT(*) FILTER(WHERE status='rejected') rejected_orders,
-            COALESCE(SUM(amount) FILTER(WHERE status='paid'),0) net_sales,
-            COALESCE(SUM(amount) FILTER(WHERE status IN ('paid','refunded')),0) gross_sales,
+            COALESCE(SUM(amount) FILTER(WHERE status='paid'),0)
+                - COALESCE(SUM(amount) FILTER(WHERE status='refunded'),0) net_sales,
+            COALESCE(SUM(amount) FILTER(WHERE status='paid'),0) gross_sales,
             COALESCE(SUM(amount) FILTER(WHERE status='refunded'),0) wallet_refunds,
             COUNT(*) FILTER(WHERE status='paid' AND discount_code IS NOT NULL) discounted_orders,
             COALESCE(SUM(amount) FILTER(WHERE status='paid' AND discount_code IS NOT NULL),0) campaign_sales

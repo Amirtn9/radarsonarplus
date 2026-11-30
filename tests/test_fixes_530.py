@@ -599,24 +599,22 @@ def test_server_wizard_preserves_custom_port_for_background_install():
     assert jobs[0][1]['ws_port'] == 9090
 
 
-def test_monitor_job_persists_down_streak_and_recovery(monkeypatch):
+def test_monitor_job_persists_each_observation(monkeypatch):
     import notification_api
     monkeypatch.setattr(notification_api,'claim_sample',lambda *a:True)
-    observations, persisted_states = [], []
+    observations = []
     notify = AsyncMock(return_value=True)
     health = [{'status': 'Offline', 'error': 'test failure'}] * 3 + [
         {'status': 'Online', 'cpu': 15, 'ram': 20, 'disk': 30}]
     async def stats(*args, **kwargs):
         return health.pop(0)
-    store = types.SimpleNamespace(record_server_observation=lambda owner,sid,online,*args: (persisted_states.append((owner,sid,online)),(None,0))[1])
-    monkeypatch.setitem(__import__('sys').modules, 'pro_store', types.SimpleNamespace(ProStore=lambda: store))
-    scope = {'asyncio': asyncio, 'run_sync': direct, 'SUPER_ADMIN_ID': 777, 'DOWN_RETRY_LIMIT': 3,
+    scope = {'asyncio': asyncio, 'run_sync': direct, 'SUPER_ADMIN_ID': 777,
         'CPU_ALERT_TRACKER': {}, '_RESOURCE_RUNNING': {21},
         '_RESOURCE_LIMIT': asyncio.Semaphore(8), 'time': __import__('time'),
         'logger': logging.getLogger('test'), 'send_notification': notify,
         'sec': types.SimpleNamespace(decrypt=lambda value: value),
         'db': types.SimpleNamespace(check_access=lambda *args: (True, 'ok'),
-            persist_server_observation=lambda *args: observations.append(args)),
+            persist_server_observation=lambda *args: observations.append(args) or True),
         'StatsManager': types.SimpleNamespace(check_full_stats=stats),
         '_settings_snapshot': AsyncMock(return_value={})}
     fn = isolated('cronjobs.py', 'check_single_server_resources', scope)
@@ -627,7 +625,7 @@ def test_monitor_job_persists_down_streak_and_recovery(monkeypatch):
             await fn(object(), server)
     asyncio.run(check())
     assert len(observations) == 4
-    assert [online for _,_,online in persisted_states] == [False,False,False,True]
+    assert [stats['status'] for _,stats in observations] == ['Offline','Offline','Offline','Online']
     # Transitions and notifications are now committed by the durable DB helper.
     assert notify.await_count == 0
     assert not scope['_RESOURCE_RUNNING']

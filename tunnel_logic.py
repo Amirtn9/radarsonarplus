@@ -201,30 +201,37 @@ class TunnelLogic:
                         (json.dumps(sub_info), sub_id))
             conn.commit()
 
-    def _bulk_update_singles(self, ok_rows, fail_ids):
+    def _bulk_update_singles(self, ok_rows, fail_ids, revisions):
+        kept = set()
         with self.db.get_connection() as (conn, cur):
-            for r in ok_rows:
+            for row in ok_rows:
+                ident = row[-1]
                 cur.execute(
                     """UPDATE tunnel_configs SET last_status='OK', last_ping=%s, last_jitter=%s,
-                       last_speed_down=%s, last_speed_up=%s, quality_score=%s WHERE id=%s""",
-                    r,
+                       last_speed_down=%s, last_speed_up=%s, quality_score=%s
+                       WHERE id=%s AND config_revision=%s RETURNING id""",
+                    (*row, revisions[ident]),
                 )
+                if cur.fetchone():
+                    kept.add(ident)
+            confirmed_fails = []
             if fail_ids:
-                cur.execute(
-                    "UPDATE tunnel_configs SET last_status='Fail' WHERE id = ANY(%s)",
-                    (list(fail_ids),),
-                )
-            # Persist ordinary/manual test history too, not only Pro opt-in probes.
-            # Batch writes share the existing transaction; failure rolls back all updates.
-            if ok_rows:
+                confirmed_fails = [row['id'] for row in execute_values(cur, """
+                    UPDATE tunnel_configs c SET last_status='Fail',last_ping=NULL,last_jitter=NULL,
+                        last_speed_down=NULL,last_speed_up=NULL,quality_score=0
+                    FROM (VALUES %s) v(id,revision)
+                    WHERE c.id=v.id AND c.config_revision=v.revision RETURNING c.id""",
+                    [(ident, revisions[ident]) for ident in fail_ids], fetch=True)]
+            if kept:
                 execute_values(cur, """INSERT INTO pro_metrics(owner_id,config_id,region,ok,ping,jitter)
                    SELECT c.owner_id,c.id,'default',TRUE,v.ping,v.jitter
                    FROM (VALUES %s) v(cid,ping,jitter) JOIN tunnel_configs c ON c.id=v.cid""",
-                   [(int(r[-1]),float(r[0]),float(r[1])) for r in ok_rows])
-            if fail_ids:
+                   [(int(row[-1]),float(row[0]),float(row[1])) for row in ok_rows if row[-1] in kept])
+            if confirmed_fails:
                 cur.execute("""INSERT INTO pro_metrics(owner_id,config_id,region,ok)
-                   SELECT owner_id,id,'default',FALSE FROM tunnel_configs WHERE id=ANY(%s)""",(list(fail_ids),))
+                   SELECT owner_id,id,'default',FALSE FROM tunnel_configs WHERE id=ANY(%s)""",(confirmed_fails,))
             conn.commit()
+        return kept.union(confirmed_fails)
 
     def _get_active_monitor(self, uid=None):
         from settings import SUPER_ADMIN_ID
@@ -348,10 +355,13 @@ class TunnelLogic:
         results = await asyncio.gather(*[_one(c) for c in singles], return_exceptions=True)
 
         ok_rows, fail_ids, report_lines = [], [], []
+        revisions = {}
         for res in results:
             if isinstance(res, Exception) or not res:
                 continue
             cfg, data = res
+            ident = cfg['id']
+            revisions[ident] = cfg['config_revision']
             if isinstance(data, dict) and data.get('status') == 'OK':
                 score = data.get('score', 0)
                 ok_rows.append((
@@ -359,17 +369,20 @@ class TunnelLogic:
                     data.get('down', 0), data.get('up', 0), score, cfg['id'],
                 ))
                 bar = "🟩" * int(score) + "⬜️" * (10 - int(score))
-                report_lines.append(
-                    f"<b>{html.escape(cfg['name'])}</b>\n📶 {data.get('ping', 0)}ms | {bar}"
-                )
+                report_lines.append((cfg, True, f"<b>{html.escape(cfg['name'])}</b>\n📶 {data.get('ping', 0)}ms | {bar}"))
             elif isinstance(data, dict) and data.get('status') == 'Fail':
                 fail_ids.append(cfg['id'])
-                report_lines.append(f"❌ <b>{html.escape(cfg['name'][:180])}</b>\n{probe_note(data)}")
+                report_lines.append((cfg, True, f"❌ <b>{html.escape(cfg['name'][:180])}</b>\n{probe_note(data)}"))
             else:
-                report_lines.append(f"⚪ {html.escape(cfg['name'])}: سنجش انجام نشد؛ وضعیت قبلی حفظ شد.\n{probe_note(data)}")
+                report_lines.append((cfg, False, f"⚪ {html.escape(cfg['name'])}: سنجش انجام نشد؛ وضعیت قبلی حفظ شد.\n{probe_note(data)}"))
 
-        await run_sync(self._bulk_update_singles, ok_rows, fail_ids)
-        return report_lines
+        saved = await run_sync(self._bulk_update_singles, ok_rows, fail_ids, revisions)
+        lines = [line if not measured or cfg['id'] in saved else
+                 f"⚪ {html.escape(cfg['name'])}: کانفیگ هنگام سنجش تغییر کرد."
+                 for cfg, measured, line in report_lines]
+        healthy = sum(row[-1] in saved for row in ok_rows)
+        failed = sum(ident in saved for ident in fail_ids)
+        return lines, healthy, failed
 
     # ==================================================================
     # 🚀 MAIN ORCHESTRATOR
@@ -398,10 +411,10 @@ class TunnelLogic:
             singles_res = results[idx]
             if isinstance(singles_res, Exception):
                 logger.error("singles task failed: %s", singles_res)
-            elif singles_res:
+            elif singles_res[0]:
                 final_report_groups.append({
                     "title": "👤 <b>کانفیگ‌های تکی</b>",
-                    "lines": singles_res,
+                    "lines": singles_res[0],
                 })
 
         try:

@@ -169,7 +169,30 @@ def test_financial_reports_include_actual_successful_and_refunded_orders(service
     rows=service.finances(901)
     assert len(rows)==1 and rows[0]['orders']==1 and rows[0]['amount']==100 and rows[0]['status']=='paid'
     service.refund(901,order['id'],'report refund fixture')
-    assert service.finances(901)[0]['status']=='refunded'
+    assert {row['status'] for row in service.finances(901)} == {'paid','refunded'}
+
+
+def test_late_manual_payment_and_later_refund_use_actual_event_windows(service):
+    from product_admin import Product
+
+    ident=plan(service)
+    target=service.save_destination(901,dict(kind='card',name='Fixture',network='',address='test-card-address',
+                                             holder='',instructions='',enabled=True),reason='report fixture')
+    order=service.checkout(902,ident,'manual','late-payment-report',target)
+    service.evidence(902,order['id'],'fixture receipt')
+    service.db.execute("UPDATE sonar_orders SET created_at=NOW()-INTERVAL '31 days' WHERE id=%s",(order['id'],))
+    service.decide(901,order['id'],True,'confirmed payment')
+    assert [(row['status'],row['amount']) for row in service.finances(901)]==[('paid',100)]
+    assert Product(service.db,901).finances(901)['summary']['gross_sales']==100
+
+    service.db.execute("UPDATE sonar_orders SET paid_at=NOW()-INTERVAL '2 days' WHERE id=%s",(order['id'],))
+    service.refund(901,order['id'],'confirmed refund')
+    assert [(row['status'],row['amount']) for row in service.finances(901,days=1)]==[('refunded',100)]
+    now=datetime.now(timezone.utc)
+    report=Product(service.db,901).finances(901,start=now-timedelta(days=1),end=now)
+    assert report['summary']['gross_sales']==0
+    assert report['summary']['wallet_refunds']==100
+    assert report['summary']['net_sales']==-100
 
 
 def test_manual_voucher_quote_is_honored_after_campaign_ends_and_cancel_releases_reservation(service):

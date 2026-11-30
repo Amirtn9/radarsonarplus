@@ -515,11 +515,12 @@ class ServerMonitor:
                 parts = out.split("_")
                 return {"status": "Online", "cpu": float(parts[0]), "ram": float(parts[1])}
 
-            if str(out).startswith("AUTH_FAILED"):
-                return {"status": "Offline", "error": str(out)}
-            return {"status": "Offline", "error": str(out), "transport": "ssh"}
+            code = str(out).split(':',1)[0]
+            connectivity_errors = {'SSH_PORT_UNREACHABLE','SSH_DNS_FAILED','SSH_TIMEOUT','SSH_CONNECTION_REFUSED'}
+            return {"status": "Offline" if code in connectivity_errors else "Unknown",
+                    "error": str(out), "transport": "ssh"}
         except Exception:
-            return {"status": "Offline", "error": "Connect Fail"}
+            return {"status": "Unknown", "error": "SSH_STATS_UNAVAILABLE"}
 
     @staticmethod
     async def install_speedtest(ip, port, user, password):

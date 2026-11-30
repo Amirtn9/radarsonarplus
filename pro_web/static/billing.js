@@ -72,7 +72,7 @@
   const discounts=section(host,'تخفیف‌ها');discounts.append(button('ساخت کد تخفیف',()=>discountEditor(host)));for(const d of await api('/discounts')){const item=row(d.code,`${d.kind==='percent'?d.value+'٪':money(d.value)} · مصرف ${d.uses}/${d.max_uses} · رزرو ${d.reserved||0} · تا ${new Date(d.ends_at).toLocaleString('fa-IR')}`);item.append(button('ویرایش کمپین',()=>discountEditor(host,d)));discounts.append(item);}
   }
   if(can('reports')&&['all','reports'].includes(area)){
-  const finance=section(host,'گزارش مالی ۳۰ روز گذشته');for(const f of await api('/finances'))finance.append(row(`${new Date(f.bucket_day).toLocaleDateString('fa-IR')} · پلن ${f.plan_id}`,`${labels[f.status]} · ${f.orders} سفارش · ${money(f.amount)} · ${f.method}`));
+  const finance=section(host,'گزارش مالی ۳۰ روز گذشته');for(const f of await api('/finances'))finance.append(row(`${new Date(f.bucket_day).toLocaleDateString('fa-IR',{timeZone:'Asia/Tehran'})} · پلن ${f.plan_id}`,`${labels[f.status]} · ${f.orders} سفارش · ${money(f.amount)} · ${f.method}`));
   }
   if(can('audit')&&['all','activity'].includes(area)){
   const audit=section(host,'سوابق تغییرات مالی و مدیریتی');for(const a of await api('/audit'))audit.append(row(`${a.event} · مدیر ${a.actor_id} · کاربر ${a.user_id||'—'}`,`${a.reason} · ${new Date(a.created_at).toLocaleString('fa-IR')}`));  }

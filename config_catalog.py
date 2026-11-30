@@ -42,7 +42,7 @@ def list_configs(store,actor,owner=None,term='',tag=None,favorites=False,page=1,
           EXISTS(SELECT 1 FROM pro_favorites f WHERE f.owner_id=r.owner_id AND f.resource_type='config' AND f.resource_id=r.id) favorite,
           p.state probe_state,p.completed_at,p.created_at,
           (p.id IS NOT NULL AND COALESCE(p.completed_at,p.created_at)>=COALESCE(m.measured_at,'-infinity'::timestamptz)
-           AND COALESCE(p.completed_at,p.created_at)>=COALESCE(r.catalog_changed_at,'-infinity'::timestamptz)) probe_current
+           AND p.created_at>=COALESCE(r.catalog_changed_at,'-infinity'::timestamptz)) probe_current
         FROM tunnel_configs r
         LEFT JOIN LATERAL (SELECT measured_at FROM pro_metrics WHERE owner_id=r.owner_id AND config_id=r.id
             ORDER BY measured_at DESC,id DESC LIMIT 1) m ON TRUE

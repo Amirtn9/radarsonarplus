@@ -76,12 +76,12 @@ def _select_configs(uid):
         cur.execute("INSERT INTO pro_job_cursors(name,last_id) VALUES(%s,0) ON CONFLICT DO NOTHING",(key,))
         cur.execute('SELECT last_id FROM pro_job_cursors WHERE name=%s FOR UPDATE',(key,))
         last=int(cur.fetchone()['last_id'])
-        cur.execute("""SELECT id,link FROM tunnel_configs
+        cur.execute("""SELECT id,link,config_revision FROM tunnel_configs
             WHERE owner_id=%s AND monitoring_enabled=TRUE AND sonar_monitor_allowed(owner_id,'configs',id) AND type IN ('single','sub_item','json') AND id>%s
             ORDER BY id LIMIT 8""",(uid,last))
         rows=[dict(r) for r in cur.fetchall()]
         if len(rows)<8:
-            cur.execute("""SELECT id,link FROM tunnel_configs
+            cur.execute("""SELECT id,link,config_revision FROM tunnel_configs
                 WHERE owner_id=%s AND monitoring_enabled=TRUE AND sonar_monitor_allowed(owner_id,'configs',id) AND type IN ('single','sub_item','json') AND id<=%s
                 ORDER BY id LIMIT %s""",(uid,last,8-len(rows)))
             rows.extend(dict(r) for r in cur.fetchall())
@@ -105,23 +105,29 @@ def _record(uid,cid,region,data,pro=None,expected_revision=None):
     pro=pro or store
     if not isinstance(data,dict) or data.get('status') not in ('OK','Fail'):
         return None
-    ok=isinstance(data,dict) and data.get('status')=='OK'
+    ok=data['status']=='OK'
     try:ping=float(data.get('ping') or 0) if ok else None
     except (ValueError,TypeError):ping=None
     try:jitter=float(data.get('jitter') or 0) if ok else None
     except (ValueError,TypeError):jitter=None
     if ok and (ping is None or jitter is None or not math.isfinite(ping) or not math.isfinite(jitter) or ping<=0 or jitter<0):
         return None
-    # The displayed latest status and its history sample commit together.
+    # The latest status, sample, and incident use the same locked revision.
+    region = str(region)[:80]
+    incident_key = 'probe_'+hashlib.sha256(region.encode()).hexdigest()[:12]
+    incident = None
     with pro.db.get_connection() as (conn,cur):
-        if expected_revision is not None:
-            cur.execute('SELECT id FROM tunnel_configs WHERE id=%s AND owner_id=%s AND config_revision=%s FOR UPDATE',(cid,uid,expected_revision))
-            if not cur.fetchone():
-                from user_errors import UserError
-                raise UserError('CONFIG_CHANGED_DURING_PROBE')
+        cur.execute('SELECT config_revision,catalog_changed_at FROM tunnel_configs WHERE id=%s AND owner_id=%s FOR NO KEY UPDATE',
+                    (cid,uid))
+        config = cur.fetchone()
+        if expected_revision is not None and (not config or config['config_revision'] != expected_revision):
+            from user_errors import UserError
+            raise UserError('CONFIG_CHANGED_DURING_PROBE')
+        if not config:
+            return None
         cur.execute('''INSERT INTO pro_metrics(owner_id,config_id,region,ok,ping,jitter,down_mbps,up_mbps)
             SELECT owner_id,id,%s,%s,%s,%s,%s,%s FROM tunnel_configs WHERE id=%s AND owner_id=%s''',
-            (str(region)[:80],ok,ping,jitter,_parse_speed(data.get('down')) if ok else None,
+            (region,ok,ping,jitter,_parse_speed(data.get('down')) if ok else None,
              _parse_speed(data.get('up')) if ok else None,cid,uid))
         if cur.rowcount!=1:
             conn.rollback()
@@ -132,18 +138,18 @@ def _record(uid,cid,region,data,pro=None,expected_revision=None):
              success_rate=data.get('success_rate'),sample_count=data.get('sample_count'))/10),
              (f"{data['down']} Mbps" if isinstance(data.get('down'),(int,float)) else str(data['down'])) if data.get('down') is not None else None,
              (f"{data['up']} Mbps" if isinstance(data.get('up'),(int,float)) else str(data['up'])) if data.get('up') is not None else None,cid,uid))
+        if ok:
+            incident = pro.write_incident(cur,uid,'config',cid,incident_key,f'اختلال کانفیگ #{cid}',active=False)
+        else:
+            cur.execute('''SELECT ok FROM pro_metrics WHERE owner_id=%s AND config_id=%s AND region=%s
+                           AND (%s::timestamptz IS NULL OR measured_at>=%s)
+                           ORDER BY id DESC LIMIT 2''',(uid,cid,region,config['catalog_changed_at'],config['catalog_changed_at']))
+            latest = cur.fetchall()
+            if len(latest)==2 and all(not row['ok'] for row in latest):
+                incident = pro.write_incident(cur,uid,'config',cid,incident_key,f'اختلال کانفیگ #{cid} از {region}')
         conn.commit()
-    with pro.db.get_connection() as(conn,cur):
-        cur.execute('''SELECT ok FROM pro_metrics WHERE owner_id=%s AND config_id=%s AND region=%s
-                       ORDER BY id DESC LIMIT 2''',(uid,cid,region))
-        latest=cur.fetchall()
-    # Two consecutive failures required to raise; first success resolves.
-    incident_key='probe_'+hashlib.sha256(region.encode()).hexdigest()[:12]
-    if ok:
-        return pro.incident(uid,'config',cid,incident_key,f'اختلال کانفیگ #{cid}',active=False)
-    if len(latest)>=2 and not latest[0]['ok'] and not latest[1]['ok']:
-        return pro.incident(uid,'config',cid,incident_key,f'اختلال کانفیگ #{cid} از {region}',severity='warning')
-    return None
+    pro.publish_incident(incident,uid,'config',cid,incident_key,active=not ok)
+    return dict(incident) if incident else None
 
 
 def quiet_now(prefs):
@@ -166,7 +172,7 @@ async def _do_probe(uid,cfg,monitor,sem,user_sem,context=None):
                 result={'status':'Unknown'}
             region=f"{monitor.get('location_type') or 'unknown'}:{monitor.get('name') or monitor['id']}:{monitor['id']}"[:80]
             try:
-                await asyncio.to_thread(_record,uid,cfg['id'],region,result)
+                await asyncio.to_thread(_record,uid,cfg['id'],region,result,expected_revision=cfg['config_revision'])
             except Exception:log.exception('Probe persistence error user=%s config=%s',uid,cfg['id'])
 
 

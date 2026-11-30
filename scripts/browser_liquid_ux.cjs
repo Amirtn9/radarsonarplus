@@ -5,6 +5,7 @@ if(!token||!['127.0.0.1','localhost'].includes(new URL(base).hostname))throw Err
 function launch(uid){const d={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:uid})},secret=crypto.createHmac('sha256','WebAppData').update(token).digest();d.hash=crypto.createHmac('sha256',secret).update(Object.keys(d).sort().map(k=>k+'='+d[k]).join('\n')).digest('hex');return new URLSearchParams({tgWebAppData:new URLSearchParams(d).toString()});}
 (async()=>{const browser=await chromium.launch({executablePath:process.env.SONAR_CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});const evidence=[],errors=[];try{
  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},timezoneId:'Asia/Tehran'});await context.route('https://telegram.org/**',r=>r.abort());const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));const heavy=[];page.on('request',r=>{if(/static\/(enterprise|balancer)\.js/.test(r.url()))heavy.push(r.url());});
+ await page.clock.install();
  await page.goto(base+'/#'+launch(901));await page.waitForFunction(()=>document.getElementById('topbar-status').textContent==='متصل');await page.waitForFunction(()=>document.getElementById('service-form').dataset.uxDenied==='false');assert.equal(heavy.length,0);
  await page.locator('#menu-trigger').click();await page.locator('#quick-menu [data-quick-tab=billing]').waitFor();await page.locator('#quick-menu [data-quick-tab=users]').waitFor();assert.equal(await page.locator('#quick-menu').getAttribute('aria-modal'),'true');await page.keyboard.press('Escape');assert.equal(await page.locator('#menu-trigger').evaluate(el=>el===document.activeElement),true);
  const tabs=['overview','servers','configs','rankings','incidents','services','team','settings','channels','fleet','enterprise','reports','billing','users','web-create','support','balancer','server-detail','config-detail',...['overview','users','plans','payments','discounts','messages','staff','reports','activity','settings'].map(x=>'admin/'+x)];
@@ -26,8 +27,17 @@ function launch(uid){const d={auth_date:String(Math.floor(Date.now()/1000)),user
  // Concurrent readers share one transport and independently consume cloned bodies.
  let reads=0;const url='/api/resources/server?page=1&q=ux-singleflight-proof';await page.route('**'+url,async route=>{reads++;await new Promise(r=>setTimeout(r,120));await route.continue();});
  const cloned=await page.evaluate(async url=>{const rows=await Promise.all(Array.from({length:8},()=>request(url)));return rows.every(x=>Array.isArray(x))&&rows[0]!==rows[1];},url);assert.ok(cloned);assert.equal(reads,1);await page.unroute('**'+url);
- // An HTTP failure produces a usable retry, with no permanent loading state.
- await page.route('**/api/resources/server?*',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({detail:'ارتباط آزمایشی برقرار نیست'})}));await page.evaluate(()=>tabClick('servers'));await page.locator('#list-content').getByRole('button',{name:'تلاش دوباره',exact:true}).waitFor();assert.equal(await page.locator('#list-content').getAttribute('aria-busy'),null);await page.unroute('**/api/resources/server?*');await page.locator('#list-content').getByRole('button',{name:'تلاش دوباره',exact:true}).click();await page.waitForFunction(()=>document.getElementById('topbar-status').textContent==='متصل');
+ // Pause polling so only a click can recover the simulated HTTP failure.
+ await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000));
+ await page.route('**/api/resources/server?*',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({detail:'ارتباط آزمایشی برقرار نیست'})}));
+ await page.evaluate(()=>tabClick('servers'));
+ const retry=page.locator('#list-content').getByRole('button',{name:'تلاش دوباره',exact:true});
+ await retry.waitFor();
+ assert.equal(await page.locator('#list-content').getAttribute('aria-busy'),null);
+ await page.unroute('**/api/resources/server?*');
+ await retry.click();
+ await page.locator('#topbar-status').filter({hasText:/^متصل$/}).waitFor();
+ await page.clock.resume();
  await page.emulateMedia({reducedMotion:'reduce'});await page.evaluate(()=>tabClick('overview'));assert.equal(await page.locator('#overview').evaluate(el=>getComputedStyle(el).animationName),'none');
  for(const theme of ['light','dark'])for(const width of [390,1440]){await page.setViewportSize({width,height:900});await page.evaluate(theme=>window.SonarTheme.set(theme),theme);await page.screenshot({path:output+`/liquid-${theme}-${width}.png`,fullPage:true});}
  await context.setOffline(true);await page.locator('.network-notice').waitFor();assert.ok(!(await page.locator('#resource-live').innerText()).includes('LIVE'));await context.setOffline(false);await page.locator('.network-notice').waitFor({state:'hidden'});

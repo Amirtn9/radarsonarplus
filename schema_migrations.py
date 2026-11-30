@@ -28,12 +28,12 @@ def _registry():
     from web_agent_jobs import install_schema as web_agent_jobs_schema
     from web_login import install_schema as web_login_schema, install_security_schema as web_security_schema
     from web_login import install_session_schema
-    from config_alerts import install_schema as config_alert_schema
+    from config_alerts import install_schema as config_alert_schema, install_observation_reliability
     from log_management import install_schema as log_schema
     from log_management import install_reliability_schema as log_reliability_schema
 
     from control_store import install_schema as control_schema
-    from billing import install_schema as billing_schema
+    from billing import install_schema as billing_schema, install_financial_event_dates
     from quota_policy import install_schema as quota_schema
     from product_admin import install_schema as product_schema
 
@@ -63,6 +63,8 @@ def _registry():
         (21, "operational_history", operational_history_schema),
         (22, "config_catalog", config_catalog_schema),
         (23, "server_alert_preferences", install_server_alert_preferences),
+        (24, "config_observation_reliability", install_observation_reliability),
+        (25, "financial_event_dates", install_financial_event_dates),
     )
 
 

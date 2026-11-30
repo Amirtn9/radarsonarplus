@@ -110,7 +110,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 23
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 25
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -149,7 +149,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -360,14 +360,14 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     db, _ = isolated_database
     registry = schema_migrations._registry()
     with monkeypatch.context() as previous_release:
-        previous_release.setattr(schema_migrations, '_registry', lambda: registry[:-1])
+        previous_release.setattr(schema_migrations, '_registry', lambda: tuple(entry for entry in registry if entry[0]<=22))
         schema_migrations.run_startup_migrations(db)
     db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Existing owner')")
     db.execute("INSERT INTO pro_preferences(owner_id,daily_digest) VALUES(901,TRUE)")
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -427,6 +427,139 @@ def test_server_alert_switches_are_independent_and_apply_to_queued_events(isolat
     assert pro.record_server_observation(901,sid,False,1,'Edge') == ('failure',1)
     assert pro.record_server_observation(901,sid,True,1,'Edge') == ('recovery',0)
     assert db.execute('SELECT COUNT(*) n FROM pro_notification_outbox',fetch='one')['n'] == 2
+
+
+def test_web_observations_share_server_alert_state_and_respect_quota(isolated_database, monkeypatch):
+    import asyncio
+    from psycopg2.extras import Json
+    from notification_api import claim_sample
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    from server_stats import StatsManager
+    from web_reporting import observation_worker
+
+    db, _ = isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Audit owner')")
+    sid, excess = [db.execute("""INSERT INTO servers(owner_id,name,ip,port,username)
+                                 VALUES(901,%s,%s,22,'fixture') RETURNING id""",
+                              (name,ip),fetch='one')['id']
+                   for name,ip in [('Within quota','192.0.2.1'),('Over quota','192.0.2.2')]]
+    db.execute("""INSERT INTO sonar_subscriptions(user_id,snapshot,expires_at)
+                  VALUES(901,%s,NOW()+INTERVAL '1 day')""",
+               (Json({'limits':{'servers':1}}),))
+    ProStore(db).set_preference(901,901,'server_failure_threshold',2)
+    assert not claim_sample(db, excess)
+
+    async def take_sample(status, expected):
+        stop = asyncio.Event()
+
+        async def probe(ip, *args, **kwargs):
+            assert ip == '192.0.2.1'
+            stop.set()
+            return {'status':status,'error':'Fixture sample'} if status!='Online' else {'status':status,'cpu':3}
+
+        monkeypatch.setattr(StatsManager,'check_full_stats',probe)
+        db.execute("""UPDATE servers SET next_observation_at=NOW()-INTERVAL '1 second',
+                      last_checked_at=NOW()-INTERVAL '2 minutes' WHERE id=%s""",(sid,))
+        db.execute("UPDATE sonar_server_sample_leases SET expires_at=NOW()-INTERVAL '1 second' WHERE server_id=%s",(sid,))
+        await asyncio.wait_for(observation_worker(db,stop),3)
+        assert not claim_sample(db,sid)
+        assert db.execute('SELECT last_status FROM servers WHERE id=%s',(sid,),fetch='one')['last_status']==status
+        assert [row['event_type'] for row in db.execute(
+            'SELECT event_type FROM pro_notification_outbox ORDER BY id',fetch='all')]==expected
+
+    async def run():
+        await take_sample('Offline',[])
+        await take_sample('Unknown',[])
+        await take_sample('Offline',[])
+        await take_sample('Offline',['server_down'])
+        await take_sample('Unknown',['server_down'])
+        await take_sample('Online',['server_down','recovery'])
+
+    asyncio.run(run())
+
+
+def test_config_alerts_consume_a_late_commit_once(isolated_database):
+    import psycopg2
+    from config_alerts import consume_metrics
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+
+    db,cfg = isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Audit owner')")
+    old,new = [db.execute("INSERT INTO tunnel_configs(owner_id,name,type,link) VALUES(901,%s,'single',%s) RETURNING id",
+                          (name,f'vless://{name}'),fetch='one')['id'] for name in ('late','first')]
+    with psycopg2.connect(**cfg) as pending, pending.cursor() as cur:
+        cur.execute("INSERT INTO pro_metrics(owner_id,config_id,region,ok) VALUES(901,%s,'fixture',FALSE)",(old,))
+        assert ProStore(db).record_metric(901,new,'fixture',True,25,0)
+        assert consume_metrics(db)==1
+        assert not db.execute('SELECT 1 FROM config_alert_state WHERE config_id=%s',(old,),fetch='one')
+    assert consume_metrics(db)==1
+    assert db.execute('SELECT failures FROM config_alert_state WHERE config_id=%s',(old,),fetch='one')['failures']==1
+    assert consume_metrics(db)==0
+
+
+@pytest.mark.parametrize('runner',['multi','scheduled','legacy'])
+def test_link_edit_invalidates_alerts_rankings_and_inflight_probe(isolated_database, monkeypatch, runner):
+    import asyncio
+    import config_alerts
+    import monitor_fleet
+    import pro_jobs
+    from config_alerts import consume_metrics, delivery_policy
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    from tunnel_logic import tunnel_manager
+
+    db,_ = isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Audit owner')")
+    cfg=db.execute("""INSERT INTO tunnel_configs(owner_id,name,type,link)
+                      VALUES(901,'Fixture','single','vless://original') RETURNING id,name,link,config_revision""",fetch='one')
+    cid=cfg['id']
+    pro=ProStore(db)
+    monkeypatch.setattr(pro_jobs,'store',pro)
+    good={'status':'OK','ping':30,'jitter':0}
+    for _ in range(2):
+        pro_jobs._record(901,cid,'fixture',{'status':'Fail'},pro,cfg['config_revision'])
+    assert consume_metrics(db)==2
+    event=db.execute("SELECT event_key FROM pro_notification_outbox WHERE event_type='config_down'",fetch='one')
+    assert delivery_policy(db,901,'config_down',event['event_key'])[0]
+    pro_jobs._record(901,cid,'fixture',good,pro,cfg['config_revision'])
+    assert pro.rankings(901)[0]['score']==100
+
+    async def change(*args, **kwargs):
+        db.execute("UPDATE tunnel_configs SET link='vless://replacement' WHERE id=%s",(cid,))
+        return True,good
+
+    async def run():
+        monkeypatch.setattr(tunnel_manager,'_test_via_ws',change)
+        monitor={'id':1,'location_type':'ir'}
+        if runner=='multi':
+            await pro_jobs._do_probe(901,cfg,monitor,asyncio.Semaphore(1),asyncio.Semaphore(1))
+        elif runner=='scheduled':
+            monkeypatch.setattr(monitor_fleet,'select_monitor_row',lambda *args:monitor)
+            config_alerts.save_settings(pro,901,901,config_alerts.AlertSettings(scheduled=True).model_dump())
+            await config_alerts.scheduled_config_probe_job(None)
+        else:
+            from tunnel_logic import TunnelLogic
+            legacy=TunnelLogic()
+            legacy.db=db
+            monkeypatch.setattr(legacy,'_test_via_ws',change)
+            lines, healthy, failed = await legacy.process_singles_async([cfg],monitor,uid=901)
+            assert 'کانفیگ هنگام سنجش تغییر کرد' in lines[0] and healthy==failed==0
+
+    asyncio.run(run())
+    ranking=pro.rankings(901)[0]
+    assert ranking['status']=='Unknown' and ranking['score'] is None and ranking['ping'] is None
+    assert not delivery_policy(db,901,'config_down',event['event_key'])[0]
+    assert consume_metrics(db)==(0 if runner=='scheduled' else 1)
+    assert db.execute('SELECT COUNT(*) n FROM pro_metrics WHERE config_id=%s',(cid,),fetch='one')['n']==3
+    pro_jobs._record(901,cid,'fixture',good,pro,cfg['config_revision']+1)
+    assert consume_metrics(db)==1
+    assert pro.rankings(901)[0]['score']==100
+    assert not db.execute("SELECT 1 FROM pro_notification_outbox WHERE event_type='config_recovery'",fetch='one')
 
 
 def test_config_alert_transitions_and_delivery_controls(isolated_database,monkeypatch):
@@ -892,7 +1025,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -1026,7 +1159,8 @@ def test_config_catalog_filters_evidence_counts_and_safe_sorting(isolated_databa
     assert list_configs(pro,901,term='Catalog environment')[0][0]['health']=='untested'
     db.execute("INSERT INTO sonar_config_probes(owner_id,actor_id,config_id,request_key,state,error_code,completed_at) VALUES(901,901,%s,'catalog-new-env','failed','PROBE_UNAVAILABLE',clock_timestamp())",(ids['environment'],))
     assert list_configs(pro,901,term='Catalog environment')[0][0]['health']=='environment_error'
-    db.execute("INSERT INTO pro_metrics(owner_id,config_id,region,ok,ping,measured_at) VALUES(901,%s,'fixture',TRUE,20,clock_timestamp())",(ids['environment'],))
+    from pro_jobs import _record
+    _record(901,ids['environment'],'fixture',{'status':'OK','ping':20,'jitter':1},pro)
     assert list_configs(pro,901,term='Catalog environment')[0][0]['health']=='healthy'
     db.execute("INSERT INTO sonar_config_probes(owner_id,actor_id,config_id,request_key,state) VALUES(901,901,%s,'catalog-pending','pending')",(ids['healthy'],))
     pending=list_configs(pro,901,term='Catalog healthy')[0][0]

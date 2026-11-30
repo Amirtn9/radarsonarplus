@@ -160,12 +160,17 @@ class ServiceStore:
     def claim(self,limit=5):
         """Reserve a bounded batch atomically; separate bot replicas avoid double probes."""
         with self.db.get_connection() as (conn,cur):
-            cur.execute('''SELECT * FROM pro_services WHERE enabled=TRUE AND next_check_at<=NOW() AND sonar_monitor_allowed(owner_id,'websites',id)
+            cur.execute('''SELECT * FROM pro_services
+              WHERE enabled=TRUE AND next_check_at<=NOW()
+                AND (last_checked_at IS NULL OR
+                     last_checked_at+sonar_min_interval(owner_id)*INTERVAL '1 second'<=NOW())
+                AND sonar_monitor_allowed(owner_id,'websites',id)
               ORDER BY next_check_at,id FOR UPDATE SKIP LOCKED LIMIT %s''',(max(1,min(5,int(limit))),))
             rows=[dict(row) for row in cur.fetchall()]
             for row in rows:
-                cur.execute('''UPDATE pro_services SET next_check_at=NOW()+(%s*INTERVAL '1 second')
-                     WHERE id=%s AND enabled=TRUE''',(max(row['interval_seconds'],90),row['id']))
+                cur.execute('''UPDATE pro_services
+                     SET next_check_at=NOW()+GREATEST(interval_seconds,sonar_min_interval(owner_id),90)*INTERVAL '1 second'
+                     WHERE id=%s AND enabled=TRUE''',(row['id'],))
             conn.commit()
         return rows
 
@@ -181,7 +186,8 @@ class ServiceStore:
             state,fail,success,event=transition(previous['status'],previous['fail_count'],previous['success_count'],
                  result.ok,previous['failure_threshold'],previous['recovery_threshold'])
             cur.execute('''UPDATE pro_services SET status=%s,fail_count=%s,success_count=%s,
-                last_checked_at=NOW(),last_latency_ms=%s,last_detail=%s,updated_at=NOW(),next_check_at=NOW()+(interval_seconds*INTERVAL '1 second')
+                last_checked_at=NOW(),last_latency_ms=%s,last_detail=%s,updated_at=NOW(),
+                next_check_at=NOW()+GREATEST(interval_seconds,sonar_min_interval(owner_id))*INTERVAL '1 second'
                 WHERE id=%s AND owner_id=%s''',
                 (state,fail,success,result.latency_ms,result.detail[:180],row['id'],row['owner_id']))
             cur.execute('''INSERT INTO pro_service_history(owner_id,service_id,ok,latency_ms,detail)

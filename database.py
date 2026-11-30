@@ -813,29 +813,44 @@ class Database:
             conn.commit()
 
     def persist_server_observation(self, server, stats):
-        online=stats.get('status')=='Online'
+        from pro_store import ProStore
+        from settings import DOWN_RETRY_LIMIT
+
+        status = stats.get('status')
+        online = {'Online': True, 'Offline': False}.get(status)
+        owner, sid = server['owner_id'], server['id']
+        store = ProStore(self)
         with self.get_connection() as (conn,cur):
             cur.execute("""UPDATE servers SET last_status=%s,last_error=%s,last_cpu=%s,last_ram=%s,
                 last_disk=%s,last_agent_status=%s,last_checked_at=NOW()
-                WHERE id=%s AND owner_id=%s RETURNING id""",
-                ('Online' if online else 'Offline' if stats.get('status')=='Offline' else 'Unknown',str(stats.get('error') or stats.get('agent_error') or '')[:1000],
+                WHERE id=%s AND owner_id=%s AND is_active=1 AND sonar_monitor_allowed(owner_id,'servers',id)
+                RETURNING name, (maintenance_until IS NULL OR maintenance_until<=NOW()) AND
+                    COALESCE((SELECT value FROM settings WHERE owner_id=servers.owner_id
+                              AND key='down_alert_enabled'),'1')='1' AS notify""",
+                (status if online is not None else 'Unknown',str(stats.get('error') or stats.get('agent_error') or '')[:1000],
                  stats.get('cpu') if online else None,stats.get('ram') if online else None,
-                 stats.get('disk') if online else None,stats.get('agent_status','Offline'),server['id'],server['owner_id']))
+                 stats.get('disk') if online else None,stats.get('agent_status','Offline'),sid,owner))
             changed=cur.fetchone()
-            if changed and online:
+            if not changed:
+                conn.commit()
+                return False
+            if online:
                 from psycopg2.extras import Json
                 metadata={key:str(stats[key])[:100] for key in ('os_name','os_release','agent_version') if stats.get(key) is not None}
                 for key in ('memory_total_bytes','memory_used_bytes','disk_total_bytes','disk_used_bytes','disk_free_bytes','bytes_sent','bytes_recv','uptime_sec'):
                     value=stats.get(key)
                     if type(value) in (int,float) and math.isfinite(value) and 0<=value<2**63:metadata[key]=int(value)
-                cur.execute('UPDATE servers SET telemetry=%s,telemetry_at=NOW() WHERE id=%s AND owner_id=%s',(Json(metadata),server['id'],server['owner_id']))
-            if changed and online:
+                cur.execute('UPDATE servers SET telemetry=%s,telemetry_at=NOW() WHERE id=%s AND owner_id=%s',(Json(metadata),sid,owner))
                 cur.execute('''INSERT INTO server_stats(server_id,cpu,ram,disk,traffic_gb,bytes_sent,bytes_recv,uptime_sec)
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s)''',
                     (server['id'],stats.get('cpu'),stats.get('ram'),stats.get('disk'),
                      stats.get('traffic_gb'),stats.get('bytes_sent'),stats.get('bytes_recv'),stats.get('uptime_sec')))
             cur.execute("DELETE FROM server_stats WHERE created_at<NOW()-INTERVAL '30 days'")
+            event, _, generation = store.record_server_transition(
+                cur, owner, sid, online, DOWN_RETRY_LIMIT, changed['name'], stats.get('error'), changed['notify'])
             conn.commit()
+        store.publish_server_transition(event, owner, sid, changed['name'], generation)
+        return True
 
     def get_server_stats(self, server_id):
         return self.execute("""SELECT cpu,ram,disk,traffic_gb,bytes_sent,bytes_recv,uptime_sec,created_at,

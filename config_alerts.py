@@ -91,6 +91,35 @@ def settings(db, owner):
     return {key: row[key] if row else value for key, value in defaults.items()}
 
 
+def install_observation_reliability(db):
+    with db.get_connection() as (conn, cur):
+        # Existing acknowledged history retains its previous disposition.
+        cur.execute("""ALTER TABLE pro_metrics ADD COLUMN IF NOT EXISTS alert_pending BOOLEAN NOT NULL DEFAULT FALSE;
+            UPDATE pro_metrics SET alert_pending=TRUE WHERE NOT alert_pending AND id > COALESCE(
+                (SELECT last_id FROM pro_job_cursors WHERE name='config_alert_metrics'),0);
+            ALTER TABLE pro_metrics ALTER COLUMN alert_pending SET DEFAULT TRUE,
+                ALTER COLUMN measured_at SET DEFAULT clock_timestamp();
+            CREATE INDEX IF NOT EXISTS pro_metrics_alert_pending ON pro_metrics(id) WHERE alert_pending;
+            ALTER TABLE config_alert_state ADD COLUMN IF NOT EXISTS source_changed_at TIMESTAMPTZ""")
+        cur.execute("""CREATE OR REPLACE FUNCTION sonar_catalog_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.link IS DISTINCT FROM OLD.link OR NEW.type IS DISTINCT FROM OLD.type THEN
+                    NEW.catalog_changed_at := clock_timestamp();
+                    NEW.last_status := 'Unknown';
+                    NEW.last_ping := NULL;
+                    NEW.last_jitter := NULL;
+                    NEW.quality_score := 0;
+                    NEW.last_speed_down := NULL;
+                    NEW.last_speed_up := NULL;
+                    UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),updated_at=NOW()
+                    WHERE owner_id=OLD.owner_id AND resource_type='config' AND resource_id=OLD.id
+                        AND left(kind,6)='probe_' AND status<>'resolved';
+                END IF;
+                RETURN NEW;
+            END $$""")
+        conn.commit()
+
+
 def save_settings(pro, actor, owner, values):
     pro.require(actor, owner, write=True)
     validated = AlertSettings.model_validate(values).model_dump()
@@ -120,8 +149,15 @@ def delivery_policy(db, owner, event, event_key=""):
     flag = {'config_down': 'notify_down', 'config_recovery': 'notify_recovery',
             'config_score': 'notify_score', 'config_report': 'report_enabled'}.get(event)
     parts = event_key.split(':')
-    muted = len(parts)>2 and parts[0]=='config' and parts[1].isdigit() and int(parts[1]) in prefs['muted_config_ids']
-    return bool(prefs['enabled'] and flag and prefs[flag] and not muted), quiet_now(prefs)
+    enabled = bool(prefs['enabled'] and flag and prefs[flag])
+    if enabled and len(parts)>=4 and parts[0]=='config' and parts[1].isdigit() and parts[2].isdigit():
+        cid, metric = int(parts[1]), int(parts[2])
+        enabled = cid not in prefs['muted_config_ids'] and bool(db.execute(
+            '''SELECT 1 FROM tunnel_configs c WHERE c.owner_id=%s AND c.id=%s
+               AND (c.catalog_changed_at IS NULL OR EXISTS (
+                   SELECT 1 FROM pro_metrics m WHERE m.id=%s AND m.config_id=c.id AND m.owner_id=c.owner_id
+                         AND m.measured_at>=c.catalog_changed_at))''', (owner,cid,metric), fetch='one'))
+    return enabled, quiet_now(prefs)
 
 
 def _enqueue(cur, owner, key, event, message):
@@ -134,11 +170,10 @@ def _apply_metric(cur, row, prefs):
     cur.execute('INSERT INTO config_alert_state(config_id,region) VALUES(%s,%s) ON CONFLICT DO NOTHING', (cid, region))
     cur.execute('SELECT * FROM config_alert_state WHERE config_id=%s AND region=%s FOR UPDATE', (cid, region))
     previous = cur.fetchone()
-    if metric <= previous['last_metric_id']:
-        return
+    same_source = previous['source_changed_at'] == row['catalog_changed_at']
     success = bool(row['ok'])
-    failures = 0 if success else min(1000000, previous['failures'] + 1)
-    stable = previous['stable_status']
+    failures = 0 if success else min(1000000, (previous['failures'] if same_source else 0) + 1)
+    stable = previous['stable_status'] if same_source else 'unknown'
     event = None
     if success:
         if stable == 'down':
@@ -149,8 +184,8 @@ def _apply_metric(cur, row, prefs):
             event = 'config_down'
         stable = 'down'
     score = score_config(row['ping'], row['jitter'], success)
-    anchor = previous['score_anchor']
-    score_at = previous['last_score_at']
+    anchor = previous['score_anchor'] if same_source else None
+    score_at = previous['last_score_at'] if same_source else None
     now = datetime.now(timezone.utc)
     enabled = prefs['enabled'] and cid not in prefs['muted_config_ids']
     name = str(row['name'] or f'کانفیگ #{cid}')[:100]
@@ -172,20 +207,26 @@ def _apply_metric(cur, row, prefs):
     if anchor is None or event:
         anchor, score_at = score, now
     cur.execute('''UPDATE config_alert_state SET last_metric_id=%s,failures=%s,stable_status=%s,
-        score_anchor=%s,last_score_at=%s WHERE config_id=%s AND region=%s''',
-        (metric, failures, stable, anchor, score_at, cid, region))
+        score_anchor=%s,last_score_at=%s,source_changed_at=%s WHERE config_id=%s AND region=%s''',
+        (metric, failures, stable, anchor, score_at, row['catalog_changed_at'], cid, region))
 
 
 def consume_metrics(db):
-    """Atomic cursor + transitions + outbox, serialized across bot processes."""
+    """Acknowledge each committed metric atomically with its transitions and outbox."""
     with db.get_connection() as (conn, cur):
         cur.execute("SELECT last_id FROM pro_job_cursors WHERE name='config_alert_metrics' FOR UPDATE")
         cursor = cur.fetchone()
         if cursor is None:
             raise RuntimeError('Configuration alert migration has not run')
-        cur.execute('''SELECT m.id,m.owner_id,m.config_id,m.region,m.ok,m.ping,m.jitter,c.name
+        cur.execute('SELECT id FROM pro_metrics WHERE alert_pending ORDER BY id LIMIT 500')
+        ids = [row['id'] for row in cur.fetchall()]
+        if not ids:
+            conn.commit()
+            return 0
+        cur.execute('''SELECT m.id,m.owner_id,m.config_id,m.region,m.ok,m.ping,m.jitter,c.name,c.catalog_changed_at
           FROM pro_metrics m JOIN tunnel_configs c ON c.id=m.config_id AND c.owner_id=m.owner_id
-          WHERE m.id>%s ORDER BY m.id LIMIT 500''', (cursor['last_id'],))
+          WHERE m.id=ANY(%s) AND (c.catalog_changed_at IS NULL OR m.measured_at>=c.catalog_changed_at)
+          ORDER BY m.id FOR SHARE OF c''', (ids,))
         rows = cur.fetchall()
         cached = {}
         for row in rows:
@@ -195,10 +236,11 @@ def consume_metrics(db):
                 saved = cur.fetchone()
                 cached[owner] = dict(saved) if saved else AlertSettings().model_dump()
             _apply_metric(cur, row, cached[owner])
-        if rows:
-            cur.execute("UPDATE pro_job_cursors SET last_id=%s,updated_at=NOW() WHERE name='config_alert_metrics'", (rows[-1]['id'],))
+        cur.execute('UPDATE pro_metrics SET alert_pending=FALSE WHERE id=ANY(%s)', (ids,))
+        cur.execute("""UPDATE pro_job_cursors SET last_id=GREATEST(last_id,%s),updated_at=NOW()
+                       WHERE name='config_alert_metrics'""", (ids[-1],))
         conn.commit()
-    return len(rows)
+    return len(ids)
 
 
 def claim_scheduled(db):
@@ -221,8 +263,15 @@ def report_due(db):
             cur.execute("""SELECT name,last_status,last_ping,last_jitter FROM tunnel_configs
                 WHERE owner_id=%s AND type IN ('single','sub_item','json') ORDER BY id LIMIT 100""", (row['owner_id'],))
             configs = cur.fetchall()
-            lines = [f"{'✅' if cfg['last_status']=='OK' else '❌' if cfg['last_status']=='Fail' else '⚪'} {str(cfg['name'])[:60]}: "
-                     f"{score_config(cfg['last_ping'],cfg['last_jitter'],cfg['last_status']=='OK')}/100" for cfg in configs[:25]]
+            lines = []
+            for cfg in configs[:25]:
+                status = cfg['last_status']
+                name = str(cfg['name'])[:60]
+                if status in ('OK','Fail'):
+                    score = score_config(cfg['last_ping'],cfg['last_jitter'],status=='OK')
+                    lines.append(f"{'✅' if status=='OK' else '❌'} {name}: {score}/100")
+                else:
+                    lines.append(f'⚪ {name}: وضعیت نامشخص')
             message = '📋 گزارش دوره‌ای کانفیگ‌ها؛ بر اساس آخرین سنجش ثبت‌شده\n' + ('\n'.join(lines) or 'هنوز کانفیگی ثبت نشده است.')
             if len(configs)>25:
                 message += '\nبرای مشاهده تمام کانفیگ‌ها پنل را باز کنید.'
@@ -275,7 +324,8 @@ async def scheduled_config_probe_job(context):
                 try:
                     ok, data = await asyncio.wait_for(tunnel_manager._test_via_ws(monitor, row['link'], size=.25, timeout=30,owner_id=owner), timeout=35)
                     if ok and isinstance(data, dict) and data.get('status') in ('OK', 'Fail'):
-                        await asyncio.to_thread(_record, owner, row['id'], f"scheduled:{monitor['id']}", data)
+                        await asyncio.to_thread(_record, owner, row['id'], f"scheduled:{monitor['id']}",
+                                                data, pro, row['config_revision'])
                 except Exception:
                     log.warning('Scheduled config test unavailable config=%s', row['id'])
 
@@ -288,7 +338,7 @@ async def scheduled_config_probe_job(context):
             monitor = await asyncio.to_thread(select_monitor_row, pro.db, owner, SUPER_ADMIN_ID)
             if not monitor:
                 continue
-            configs = await asyncio.to_thread(pro.db.execute, '''SELECT id,link FROM tunnel_configs
+            configs = await asyncio.to_thread(pro.db.execute, '''SELECT id,link,config_revision FROM tunnel_configs
                 WHERE owner_id=%s AND monitoring_enabled=TRUE AND sonar_monitor_allowed(owner_id,'configs',id) AND type IN ('single','sub_item','json') ORDER BY (id>%s) DESC,id LIMIT 8''',
                 (owner, owner_row['last_config_id']), fetch='all')
             if configs:

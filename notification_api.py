@@ -107,7 +107,8 @@ def router(store,actor,guarded,get_token):
 
 def claim_sample(db,sid):
     with db.get_connection() as (conn,cur):
-        cur.execute('SELECT id FROM servers WHERE id=%s AND next_observation_at<=NOW() FOR UPDATE',(sid,))
+        cur.execute('''SELECT id FROM servers WHERE id=%s AND is_active=1 AND next_observation_at<=NOW()
+                       AND sonar_monitor_allowed(owner_id,'servers',id) FOR UPDATE''',(sid,))
         if not cur.fetchone():conn.commit();return False
         cur.execute('''INSERT INTO sonar_server_sample_leases(server_id,expires_at)
           VALUES(%s,NOW()+INTERVAL '90 seconds') ON CONFLICT(server_id) DO UPDATE SET expires_at=EXCLUDED.expires_at

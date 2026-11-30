@@ -15,12 +15,17 @@ def persist_config_results(uid, configs, results):
     Transport/core errors are not failed configuration measurements.
     """
     from pro_jobs import _record
+    from user_errors import UserError
     for cfg, (ok,payload) in zip(configs,results):
         if not ok:
             continue
         result=payload if isinstance(payload,dict) else extract_safe_json(payload)
         if isinstance(result,dict) and result.get('status') in ('OK','Fail'):
-            _record(uid,cfg['id'],'default',result)
+            try:
+                _record(uid,cfg['id'],'default',result,expected_revision=cfg.get('config_revision'))
+            except UserError as exc:
+                if str(exc) != 'CONFIG_CHANGED_DURING_PROBE':
+                    raise
 
 
 # 🚇 TUNNEL CONFIG MANAGER (ADVANCED)

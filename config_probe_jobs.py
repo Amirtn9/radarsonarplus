@@ -81,7 +81,9 @@ async def execute(pro,job):
         region=f"{monitor.get('location_type','unknown')}:{monitor['id']}"
         await asyncio.to_thread(_record,job['owner_id'],job['config_id'],region,data,pro,cfg['config_revision'])
     except asyncio.CancelledError:raise
-    except UserError as exc:error=str(exc)[:80]
+    except UserError as exc:
+        result={}
+        error=str(exc)[:80]
     except Exception:error='PROBE_EXECUTION_UNAVAILABLE'
     await asyncio.to_thread(pro.db.execute,"UPDATE sonar_config_probes SET state=%s,result=%s,error_code=%s,completed_at=NOW(),lease_until=NULL WHERE id=%s",('failed' if error else 'succeeded',Json(result),error,job['id']))
 

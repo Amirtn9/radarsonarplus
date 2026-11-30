@@ -8,7 +8,7 @@
    for(const [label,value] of [['سرورها',data.summary.servers.total],['کانفیگ‌ها',data.summary.configs.total],['سالم',data.summary.configs.healthy],['رخداد باز',data.summary.incidents]]){const card=make('article','');card.className='metric';card.append(make('small',label),make('h2',Number(value).toLocaleString('fa-IR')));get('reports-summary').append(card);}
    get('reports-servers').replaceChildren();
    data.servers.forEach(server=>{const row=make('tr','');[server.name,server.last_status,server.last_cpu,server.last_ram,server.last_disk,server.last_checked_at?new Date(server.last_checked_at).toLocaleString('fa-IR'):'هنوز سنجیده نشده'].forEach(value=>row.append(make('td',value)));get('reports-servers').append(row);});
-   for(const [key,id] of [['configs','reports-configs'],['incidents','reports-incidents']]){get(id).replaceChildren();if(!data[key].length)get(id).append(make('p','موردی ثبت نشده است.'));data[key].forEach(item=>get(id).append(make('p',key==='configs'?`${item.name} · ${item.score}/100 · ${item.ping??'—'} ms`:`${item.title} · ${item.status}`)));}
+   for(const [key,id] of [['configs','reports-configs'],['incidents','reports-incidents']]){get(id).replaceChildren();if(!data[key].length)get(id).append(make('p','موردی ثبت نشده است.'));data[key].forEach(item=>get(id).append(make('p',key==='configs'?`${item.name} · ${item.score==null?'—':item.score+'/100'} · ${item.ping==null?'—':item.ping+' ms'}`:`${item.title} · ${item.status}`)));}
    await analyticsPanel();
    get('reports-status').textContent=data.servers.length?'آخرین وضعیت ذخیره‌شده دریافت شد.':'هنوز سروری در فضای کاری ثبت نشده است.';
   }catch(error){get('reports-status').textContent=error.message;}

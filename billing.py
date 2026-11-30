@@ -85,6 +85,34 @@ def limits_valid(limits):
     return limits
 
 
+def install_financial_event_dates(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("""ALTER TABLE sonar_orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+            UPDATE sonar_orders SET paid_at=COALESCE(decided_at,created_at)
+                WHERE status='paid' AND paid_at IS NULL;
+            WITH payments AS (
+                SELECT after_data->>'order' AS order_id, MIN(created_at) AS paid_at
+                FROM sonar_billing_audit WHERE event='subscription.activate'
+                GROUP BY after_data->>'order'
+            )
+            UPDATE sonar_orders o SET paid_at=p.paid_at FROM payments p
+                WHERE o.id::text=p.order_id AND o.status='refunded' AND o.paid_at IS NULL;
+            UPDATE sonar_orders SET paid_at=created_at
+                WHERE status='refunded' AND method='wallet' AND paid_at IS NULL;
+            CREATE INDEX IF NOT EXISTS sonar_orders_paid_at ON sonar_orders(paid_at) WHERE paid_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sonar_orders_decided_at ON sonar_orders(decided_at) WHERE decided_at IS NOT NULL;
+            CREATE OR REPLACE VIEW sonar_order_report_events AS
+                SELECT id,user_id,plan_id,method,discount_code,amount,'paid'::text AS status,paid_at AS occurred_at
+                FROM sonar_orders WHERE paid_at IS NOT NULL
+                UNION ALL
+                SELECT id,user_id,plan_id,method,discount_code,amount,status,created_at
+                FROM sonar_orders WHERE status='pending'
+                UNION ALL
+                SELECT id,user_id,plan_id,method,discount_code,amount,status,decided_at
+                FROM sonar_orders WHERE status IN ('rejected','refunded')""")
+        conn.commit()
+
+
 def _audit(cur,actor,uid,event,before,after,reason):
     if not isinstance(reason,str) or not reason.strip():raise UserError('دلیل عملیات الزامی است')
     cur.execute('''INSERT INTO sonar_billing_audit(actor_id,user_id,event,before_data,after_data,reason)
@@ -296,7 +324,7 @@ class Billing:
             # there, then consume that reservation even if the campaign ends.
             cur.execute('UPDATE sonar_discounts SET reserved=reserved-1,uses=uses+1 WHERE code=%s AND reserved>0 RETURNING code',(order['discount_code'],))
             if not cur.fetchone():raise UserError('رزرو تخفیف معتبر نیست؛ سفارش باید بررسی شود')
-        cur.execute("UPDATE sonar_orders SET status='paid',decided_at=NOW() WHERE id=%s",(order['id'],))
+        cur.execute("UPDATE sonar_orders SET status='paid',decided_at=NOW(),paid_at=NOW() WHERE id=%s",(order['id'],))
         from billing_delivery import enqueue
         enqueue(cur,uid,actor,'order:'+str(order['id']),'اشتراک خدمات پایش '+str(snapshot['name'])+' فعال شد. تاریخ اعتبار: '+expiry.strftime('%Y-%m-%d %H:%M UTC'))
         _audit(cur,actor,uid,'subscription.activate',_safe(old),{'order':str(order['id']),'expires_at':expiry.isoformat()},reason)
@@ -486,9 +514,11 @@ class Billing:
 
     def finances(self,actor,days=30):
         self.admin(actor,'reports')
-        return self.db.execute('''SELECT date_trunc('day',created_at) AS bucket_day,plan_id,method,status,
-            COUNT(*) orders,SUM(amount) amount FROM sonar_orders WHERE created_at>=NOW()-(%s*INTERVAL '1 day')
-            GROUP BY bucket_day,plan_id,method,status ORDER BY bucket_day DESC''',(days,),fetch='all')
+        return self.db.execute('''SELECT date_trunc('day',occurred_at,'Asia/Tehran') AS bucket_day,plan_id,method,status,
+            COUNT(*) orders,SUM(amount) amount FROM sonar_order_report_events
+            WHERE occurred_at>=NOW()-(%s*INTERVAL '1 day')
+            GROUP BY bucket_day,plan_id,method,status ORDER BY bucket_day DESC,plan_id,method,status''',
+            (days,),fetch='all')
 
 
 def _json(value):return json.dumps(value,default=str,ensure_ascii=False)

@@ -30,7 +30,7 @@ from server_stats import StatsManager
 import keyboard
 from database import Database
 from settings import (
-    SUPER_ADMIN_ID, DOWN_RETRY_LIMIT, AGENT_FILE_PATH,
+    SUPER_ADMIN_ID, AGENT_FILE_PATH,
     SUBSCRIPTION_PLANS, DB_NAME, KEY_FILE, DB_CONFIG, AGENT_PORT
 )
 from core import (
@@ -83,19 +83,13 @@ async def check_single_server_resources(context, srv):
         if not await run_sync(claim_sample,db,sid):return
         async with _RESOURCE_LIMIT:
             stats=await StatsManager.check_full_stats(srv['ip'],srv['port'],srv['username'],sec.decrypt(srv.get('password') or ''),ws_port=srv.get('ws_port'))
-        await run_sync(db.persist_server_observation,srv,stats)
-        settings=(await _settings_snapshot()).get(owner,{})
-        down_enabled=settings.get('down_alert_enabled','1')=='1'
-        from pro_store import ProStore
-        store=ProStore()
-        # Store transition and notification together; reboots cannot reset counters.
-        online=stats.get('status')=='Online'
-        await run_sync(store.record_server_observation,owner,sid,online,DOWN_RETRY_LIMIT,
-                       srv['name'],stats.get('error','Connection failed'),down_enabled and not (srv.get('maintenance_until') and srv['maintenance_until']>datetime.now(srv['maintenance_until'].tzinfo)))
+        if not await run_sync(db.persist_server_observation,srv,stats):
+            return
         maintenance=srv.get('maintenance_until')
         if maintenance and maintenance>datetime.now(maintenance.tzinfo):return
-        if not online:
+        if stats.get('status')!='Online':
             return
+        settings=(await _settings_snapshot()).get(owner,{})
         exceeded=[]
         for name,default in (('cpu',80),('ram',80),('disk',90)):
             value=stats.get(name)
@@ -169,13 +163,13 @@ async def monitor_tunnels_job(context: ContextTypes.DEFAULT_TYPE):
                 heavy=(now-_datetime_setting(st,'last_big_test_at')).total_seconds()>=big_interval*60
                 size=size_setting('monitor_big_size',10.0) if heavy else size_setting('monitor_small_size',0.5)
                 if heavy:await run_sync(db.set_setting,uid,'last_big_test_at',now.isoformat())
-                result = await tunnel_manager.process_singles_async(configs, monitor, uid=uid,size=size)
-                report=f'📡 گزارش دوره‌ای: {len(result)} کانفیگ سالم از {len(configs)} مورد'
-                if len(result)<len(configs):report+='\n⚠️ برخی کانفیگ‌ها ناموفق هستند.'
+                _, healthy, failed = await tunnel_manager.process_singles_async(configs, monitor, uid=uid,size=size)
+                unknown = len(configs) - healthy - failed
+                report = f'📡 گزارش دوره‌ای: {healthy} سالم، {failed} ناموفق، {unknown} نامشخص از {len(configs)} کانفیگ'
                 try:
                     from pro_store import ProStore
                     ranks=await run_sync(ProStore().rankings,uid,None,1)
-                    if ranks:
+                    if ranks and ranks[0]['score'] is not None:
                         top=ranks[0]
                         report+=f'\n🏆 رتبه اول براساس آخرین سنجش: {top["name"]} | امتیاز {top["score"]}/100'
                         report+='\nℹ️ امتیاز فقط بر مبنای داده‌های موجود است؛ اگر سنجش تازه‌ای نباشد، نتیجه قطعی نیست.'

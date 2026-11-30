@@ -275,6 +275,28 @@ def test_server_and_website_intervals_respect_plan_minimum(service):
     assert 295<=remaining<=300
 
 
+def test_existing_website_adopts_higher_plan_interval(service):
+    from service_monitor import ServiceStore
+    from service_probes import ProbeResult
+
+    ident=plan(service,0)
+    service.checkout(902,ident,'wallet','raised-interval-plan')
+    monitors=ServiceStore(ProStore(service.db))
+    sid=monitors.create(902,902,'Existing monitor','http','https://example.com',interval=60)
+    item=monitors.claim()[0]
+    monitors.record(item,ProbeResult(True,5,'HTTP 200'))
+    service.db.execute("UPDATE sonar_subscriptions SET snapshot=jsonb_set(snapshot,'{policy,min_interval_seconds}','900') WHERE user_id=902")
+    service.db.execute("""UPDATE pro_services SET last_checked_at=NOW()-INTERVAL '70 seconds',
+                          next_check_at=NOW()-INTERVAL '10 seconds' WHERE id=%s""",(sid,))
+    assert monitors.claim()==[]
+    service.db.execute("UPDATE pro_services SET last_checked_at=NOW()-INTERVAL '901 seconds' WHERE id=%s",(sid,))
+    item=monitors.claim()[0]
+    monitors.record(item,ProbeResult(True,5,'HTTP 200'))
+    spacing=service.db.execute("""SELECT EXTRACT(EPOCH FROM next_check_at-last_checked_at) seconds
+                                  FROM pro_services WHERE id=%s""",(sid,),fetch='one')['seconds']
+    assert spacing==900
+
+
 def test_shared_viewers_cannot_invoke_mutating_bot_callbacks():
     from secure_handlers import team_callback_allowed
     assert team_callback_allowed('viewer','detail_10','server_detail','bot_logic_mod.servers')

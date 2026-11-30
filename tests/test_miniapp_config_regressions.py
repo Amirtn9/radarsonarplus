@@ -104,7 +104,7 @@ def test_legacy_config_buttons_share_the_durable_pipeline(monkeypatch):
     namespace={'extract_safe_json':json.loads}
     exec(compile(ast.Module(body=[helper],type_ignores=[]),str(source),'exec'),namespace)
     recorded=[]
-    monkeypatch.setattr(pro_jobs,'_record',lambda *args:recorded.append(args))
+    monkeypatch.setattr(pro_jobs,'_record',lambda *args,**kwargs:recorded.append(args))
     rows=[{'id':1},{'id':2},{'id':3},{'id':4}]
     namespace['persist_config_results'](901,rows,[(True,json.dumps({'status':'OK','ping':80,'jitter':3})),
         (True,{'status':'Fail'}),(False,'transport error'),(True,{'status':'Unknown','msg':'XRAY_NOT_READY'})])
