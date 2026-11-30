@@ -98,7 +98,7 @@ sudo apt-get install -y git ca-certificates
 git clone https://github.com/Amirtn9/radarsonarplus.git
 cd radarsonarplus
 
-APPROVED_COMMIT='f6e0db70f008d99d0f6c8e4bbd3a804457d054bc'
+APPROVED_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
@@ -118,12 +118,12 @@ sudo bash install.sh
 اسکریپت مستقل فقط در صورت دریافت SHA چهل‌رقمیِ تأییدشده اجازه دریافت سورس را می‌دهد؛ شاخه شناور `main` به‌صورت پیش‌فرض پذیرفته نمی‌شود:
 
 ```bash
-SONAR_RELEASE_COMMIT='f6e0db70f008d99d0f6c8e4bbd3a804457d054bc'
+SONAR_RELEASE_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
 wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
 sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --install
 ```
 
-دستور بالا برای نصب تازه است. برای ارتقای نصب موجود، در خط آخر از `--update` استفاده کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید. برای نصب نسخه‌ای دیگر، شناسهٔ کامل کامیت آن را از انتشار رسمی تأیید کنید. اگر سورس کامل و بررسی‌شده را از آرشیو انتشار دریافت کرده‌اید، نصب‌کننده محلی را اجرا کنید؛ مسیر Bootstrap استفاده نمی‌شود.
+دستور بالا برای نصب تازه است. برای ارتقای نصب موجود، دستور بخش [به‌روزرسانی](#بروزرسانی) را اجرا کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید. برای نصب نسخه‌ای دیگر، شناسهٔ کامل کامیت آن را از انتشار رسمی تأیید کنید. اگر سورس کامل و بررسی‌شده را از آرشیو انتشار دریافت کرده‌اید، نصب‌کننده محلی را اجرا کنید؛ مسیر Bootstrap استفاده نمی‌شود.
 
 ## اجرای پروژه
 
@@ -172,10 +172,18 @@ bash install.sh --help
 
 ### بروزرسانی
 
-مخزن را خارج از مسیر نصب زنده (`/opt/radar-sonar`) نگه دارید. از پوشه Cloneشده:
+برای ارتقای نصب موجود به نسخهٔ منوی فارسی، این سه خط را با هم اجرا کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید.
 
 ```bash
-APPROVED_COMMIT='f6e0db70f008d99d0f6c8e4bbd3a804457d054bc'
+SONAR_RELEASE_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
+wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
+sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --update
+```
+
+اگر مخزن را قبلاً Clone کرده‌اید، از پوشهٔ آن در خارج از مسیر نصب زنده (`/opt/radar-sonar`) اجرا کنید:
+
+```bash
+APPROVED_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
