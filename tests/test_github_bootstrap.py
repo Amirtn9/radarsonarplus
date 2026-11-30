@@ -15,9 +15,9 @@ def test_canonical_repo_in_installer():
 
 def test_readme_bootstrap_requires_a_pinned_commit():
     assert 'https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh' in README
-    assert 'chmod +x install.sh' in README
-    assert './install.sh' in README
-    assert 'SONAR_RELEASE_COMMIT' in README
+    assert re.search(r"SONAR_RELEASE_COMMIT='[0-9a-f]{40}'", README)
+    assert 'wget -O sonar-install.sh' in README
+    assert 'sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --install' in README
     assert '/main/install.sh' not in README
     assert 'Refusing unpinned GitHub bootstrap' in INSTALL
     assert 'GITHUB_BRANCH' not in INSTALL

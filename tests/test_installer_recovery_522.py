@@ -58,7 +58,7 @@ def test_clean_reset_is_scoped_confirmed_and_database_backed_up():
 
 def test_full_install_and_help_recovery():
     assert '--clean-install)' in SCRIPT
-    assert '14  Clean reset + reinstall' in SCRIPT
+    assert "'14' 'Clean reset and reinstall · archive first'" in SCRIPT
     assert 'spinner_run' in SCRIPT
     out = subprocess.run(['bash', str(ROOT/'install.sh'), '--help'], capture_output=True, text=True)
     assert out.returncode == 0

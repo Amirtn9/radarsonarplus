@@ -24,21 +24,7 @@
  const scrim=el('nav-scrim');
  const drawerTriggers=[el('menu-trigger'),document.querySelector('[data-mobile-tab="more"]')];
  const drawerBackground=[el('app-shell'),el('bottom-nav'),document.querySelector('.skip-link')];
- const englishGroups={account:'Home and account',resources:'Resources',monitoring:'Monitoring and reports',
-  agents:'Agents and routes',team:'Team and administration',settings:'Settings and help'};
- const englishTabs={overview:'Home',billing:'Subscription and wallet',users:'Account administration',
-  servers:'Servers',configs:'Configurations','web-create':'Add a resource',services:'Monitoring',
-  incidents:'Alerts',rankings:'Quality',reports:'Reports and exports',fleet:'Monitoring agents',
-  balancer:'Route balancer',enterprise:'Enterprise center',team:'Team members',audit:'Activity history',
-  channels:'Notifications',settings:'Settings',support:'Admin diagnostics'};
  let menuReturnFocus=null;
- function drawerLanguage(){
-  let profileLanguage;
-  // The profile only chooses presentation. Authentication is handled by boot().
-  try{profileLanguage=JSON.parse(new URLSearchParams(auth).get('user'))?.language_code;}catch{}
-  const locale=profileLanguage||(isMiniApp()?document.documentElement.lang:navigator.language);
-  return /^en(?:-|$)/i.test(locale)?'en':'fa';
- }
  function closeMenu(restoreFocus=true){
   if(drawer.hidden)return;
   document.body.classList.remove('menu-open');
@@ -54,11 +40,6 @@
   menuReturnFocus=null;
  }
  function renderDrawer(){
-  const english=drawerLanguage()==='en';
-  drawer.lang=english?'en':'fa';
-  drawer.dir=english?'ltr':'rtl';
-  el('quick-menu-title').textContent=english?'Panel menu':'منوی پنل';
-  el('drawer-close').setAttribute('aria-label',english?'Close menu':'بستن منو');
   drawerLinks.replaceChildren();
 
   const visible=source=>!source.hidden&&source.dataset.uxDenied!=='true';
@@ -73,17 +54,17 @@
    return control;
   }
   const searchSource=el('global-search-trigger');
-  drawerLinks.append(item(searchSource,english?'Search panel':'جست‌وجوی سراسری',()=>searchSource.click()));
+  drawerLinks.append(item(searchSource,'جست‌وجوی سراسری',()=>searchSource.click()));
 
   for(const group of document.querySelectorAll('#navigation .nav-section')){
    const sources=[...group.querySelector('.nav-section-body').children].filter(visible);
    if(!sources.length)continue;
    const section=safeNode('section',null,'drawer-group');
-   section.append(safeNode('h3',english?englishGroups[group.dataset.group]:group.querySelector('summary').textContent));
+   section.append(safeNode('h3',group.querySelector('summary').textContent));
    const grid=safeNode('div',null,'drawer-grid');
    for(const source of sources){
     const tab=source.dataset.tab;
-    const label=english?(englishTabs[tab]||'User guide'):source.textContent.trim();
+    const label=source.textContent.trim();
     const control=item(source,label,tab?()=>{
      if(!visible(source))return;
      closeMenu(false);
@@ -99,7 +80,7 @@
   }
   const logout=el('web-logout');
   if(!isMiniApp()&&visible(logout)){
-   const button=item(logout,english?'Sign out':'خروج از وب‌سایت',()=>{
+   const button=item(logout,'خروج از وب‌سایت',()=>{
     closeMenu();
     logout.click();
    });

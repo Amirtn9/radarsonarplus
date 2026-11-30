@@ -33,7 +33,7 @@
  function navigationGroups(){
   const nav=byId('navigation');if(!nav)return;
   const definitions=[['account','خانه و حساب',['overview','billing','users']],['resources','منابع',['servers','configs','web-create']],
-   ['monitoring','پایش و گزارش',['services','incidents','rankings','reports']],['agents','Agentها و مسیرها',['fleet','balancer']],
+   ['monitoring','پایش و گزارش',['services','incidents','rankings','reports']],['agents','ایجنت‌ها و مسیرها',['fleet','balancer']],
    ['team','همکاری و مدیریت',['enterprise','team','audit','channels']],['settings','تنظیمات و راهنما',['settings','support']]];
   nav.querySelectorAll(':scope > .nav-group-label').forEach(label=>label.remove());
   const groups=[];

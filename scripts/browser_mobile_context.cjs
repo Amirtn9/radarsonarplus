@@ -7,7 +7,7 @@ function launch(uid=901,language_code){const data={auth_date:String(Math.floor(D
  const monitorName='Final mobile monitor '+Date.now();
  const browser=await chromium.launch({executablePath:process.env.SONAR_CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  try{
-  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},timezoneId:'Asia/Tehran'});await context.route('https://telegram.org/**',r=>r.abort());
+  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},timezoneId:'Asia/Tehran',locale:'en-US'});await context.route('https://telegram.org/**',r=>r.abort());
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+'/#'+launch(901,'fa'));await page.waitForFunction(()=>document.getElementById('topbar-status').textContent==='متصل');
   await page.waitForFunction(()=>!!SonarExperience.capabilities());
@@ -87,11 +87,14 @@ function launch(uid=901,language_code){const data={auth_date:String(Math.floor(D
   await english.goto(base+'/#'+launch(901,'en'));
   await english.waitForFunction(()=>document.getElementById('topbar-status').textContent==='متصل');
   await english.locator('[data-mobile-tab=more]').click();
-  const englishDrawer=english.getByRole('dialog',{name:'Panel menu'});
-  assert.equal(await englishDrawer.getAttribute('dir'),'ltr');
+  const englishDrawer=english.getByRole('dialog',{name:'منوی پنل'});
+  assert.equal(await englishDrawer.getAttribute('lang'),'fa');
+  assert.doesNotMatch(await englishDrawer.innerText(),/[A-Za-z]/);
+  assert.equal(await englishDrawer.getByRole('button',{name:'بستن منو'}).count(),1);
+  assert.equal(await englishDrawer.getAttribute('dir'),'rtl');
   assert.equal(await englishDrawer.evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
-  assert.ok(Math.abs((await englishDrawer.boundingBox()).x)<2);
-  await englishDrawer.getByRole('button',{name:'Servers',exact:true}).click();
+  assert.ok(Math.abs((await englishDrawer.boundingBox()).x+(await englishDrawer.boundingBox()).width-english.viewportSize().width)<2);
+  await englishDrawer.getByRole('button',{name:'سرورها',exact:true}).click();
   await englishDrawer.waitFor({state:'hidden'});
   assert.equal(await english.evaluate(()=>document.activeElement.id),'main');
   await english.close();
