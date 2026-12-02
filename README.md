@@ -98,7 +98,7 @@ sudo apt-get install -y git ca-certificates
 git clone https://github.com/Amirtn9/radarsonarplus.git
 cd radarsonarplus
 
-APPROVED_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
+APPROVED_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
@@ -118,7 +118,7 @@ sudo bash install.sh
 اسکریپت مستقل فقط در صورت دریافت SHA چهل‌رقمیِ تأییدشده اجازه دریافت سورس را می‌دهد؛ شاخه شناور `main` به‌صورت پیش‌فرض پذیرفته نمی‌شود:
 
 ```bash
-SONAR_RELEASE_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
+SONAR_RELEASE_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
 wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
 sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --install
 ```
@@ -172,10 +172,10 @@ bash install.sh --help
 
 ### بروزرسانی
 
-برای ارتقای نصب موجود به نسخهٔ منوی فارسی، این سه خط را با هم اجرا کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید.
+برای ارتقای نصب موجود به نسخهٔ فعلی، این سه خط را با هم اجرا کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید.
 
 ```bash
-SONAR_RELEASE_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
+SONAR_RELEASE_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
 wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
 sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --update
 ```
@@ -183,7 +183,7 @@ sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --up
 اگر مخزن را قبلاً Clone کرده‌اید، از پوشهٔ آن در خارج از مسیر نصب زنده (`/opt/radar-sonar`) اجرا کنید:
 
 ```bash
-APPROVED_COMMIT='cf944cfb0a870cf708f85a5ab68d8471924aacc4'
+APPROVED_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
