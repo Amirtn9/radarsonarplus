@@ -144,6 +144,7 @@ class Database:
         """Manage database connections using the pool"""
         conn = None
         cur = None
+        discard = False
         try:
             # If initial PostgreSQL startup raced with this process, retry both
             # pool creation AND the core schema before yielding a connection.
@@ -152,27 +153,37 @@ class Database:
             )
             if self.pool is None:
                 raise psycopg2.OperationalError(self._pool_error or "Database pool is not initialized")
-            conn = self.pool.getconn()
+            connection_pool = self.pool
+            conn = connection_pool.getconn()
             cur = conn.cursor(cursor_factory=RealDictCursor)
             from workspace_service import ACTOR_ID
             actor = ACTOR_ID.get()
             if actor:
                 cur.execute("SELECT set_config('sonar.actor',%s,true)",(str(int(actor)),))
             yield conn, cur
-        except psycopg2.Error as e:
-            logger.error("Database error type=%s sqlstate=%s",type(e).__name__,getattr(e,'pgcode',None))
-            if conn:  conn.rollback()
-            raise e
         except Exception as e:
-            if conn:
-                conn.rollback()
-            logger.error("Database operation failed: %s", e)
+            if isinstance(e, psycopg2.Error):
+                logger.error("Database error type=%s sqlstate=%s",type(e).__name__,getattr(e,'pgcode',None))
+            else:
+                logger.error("Database operation failed: %s", e)
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except psycopg2.Error:
+                    discard = True
             raise
         finally:
-            if conn:
+            if conn is not None:
                 try:  cur.close()
                 except Exception: pass
-                self.pool.putconn(conn)
+                try:
+                    if discard:
+                        connection_pool.putconn(conn, close=True)
+                    else:
+                        connection_pool.putconn(conn)
+                except psycopg2.pool.PoolError:
+                    conn.close()
+                    logger.warning("Database connection could not be returned to its pool")
 
     def execute(self, query, params=None, fetch=None):
         """Helper to execute a single query quickly."""

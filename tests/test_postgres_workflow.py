@@ -92,6 +92,20 @@ def isolated_database(monkeypatch, tmp_path):
         admin.close()
 
 
+def test_database_disconnect_preserves_the_original_error_and_releases_the_pool_slot(isolated_database):
+    import psycopg2
+
+    db, config = isolated_database
+    with psycopg2.connect(**config) as control, control.cursor() as killer:
+        with pytest.raises(psycopg2.OperationalError):
+            with db.get_connection() as (conn, cur):
+                cur.execute('SELECT pg_backend_pid() AS pid')
+                killer.execute('SELECT pg_terminate_backend(%s,5000)', (cur.fetchone()['pid'],))
+                assert killer.fetchone()[0]
+                cur.execute('SELECT 1')
+    assert db.execute('SELECT 1 AS ready', fetch='one')['ready'] == 1
+
+
 def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     db, config = isolated_database
     # Existing core installation with real, preserved application data.

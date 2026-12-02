@@ -426,6 +426,42 @@ def test_error_summary_excludes_update_contents_and_exception_text():
     assert 'RuntimeError' in str(send.call_args)
 
 
+def test_telegram_polling_transport_failure_does_not_send_an_alert(caplog):
+    from telegram.error import BadRequest, NetworkError
+
+    def get_updates():
+        raise NetworkError('synthetic polling transport failure')
+
+    with pytest.raises(NetworkError) as failure:
+        get_updates()
+    send = AsyncMock()
+    scope = {'traceback': __import__('traceback'), 'os': os, 'SUPER_ADMIN_ID': 777,
+             'logger': logging.getLogger('test'), 'BadRequest': BadRequest}
+    handler = isolated('bot_logic_mod/ui.py', 'error_handler', scope)
+    context = types.SimpleNamespace(error=failure.value, bot=types.SimpleNamespace(send_message=send))
+    asyncio.run(handler(None, context))
+    send.assert_not_awaited()
+    assert 'Telegram polling transport failed' in caplog.text
+
+
+@pytest.mark.parametrize(('level','expected'),[('INFO',logging.WARNING),('DEBUG',logging.DEBUG)])
+def test_scheduler_executor_retains_warnings_and_explicit_debug(monkeypatch, level, expected):
+    import sys
+    from logger_setup import setup_logger
+
+    loggers = [logging.getLogger(name) for name in ('', 'apscheduler.executors', 'websockets', 'telegram', 'httpx')]
+    original = [logger.level for logger in loggers]
+    monkeypatch.setattr(sys, 'excepthook', sys.excepthook)
+    monkeypatch.setattr(threading, 'excepthook', threading.excepthook)
+    monkeypatch.setenv('SONAR_LOG_LEVEL', level)
+    try:
+        setup_logger()
+        assert logging.getLogger('apscheduler.executors.default').getEffectiveLevel() == expected
+    finally:
+        for logger, previous in zip(loggers, original):
+            logger.setLevel(previous)
+
+
 def test_datacenter_response_is_normalized(monkeypatch):
     import requests
     response = types.SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'status': 'success', 'country': 'Iran', 'countryCode': 'IR', 'isp': 'test', 'query': '8.8.8.8'})

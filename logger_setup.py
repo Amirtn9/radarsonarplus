@@ -29,10 +29,14 @@ def setup_logger():
     """
 
     root_logger = logging.getLogger()
+    level = getattr(logging, os.getenv('SONAR_LOG_LEVEL', 'INFO').upper(), logging.INFO)
+    root_logger.setLevel(level)
+    logging.getLogger('apscheduler.executors').setLevel(
+        logging.NOTSET if level == logging.DEBUG else max(level, logging.WARNING)
+    )
 
     # اگر سیستم لاگینگ پیشرفته سونار قبلاً تنظیم شده، فقط هوک‌ها/Level ها را اعمال کن
     if getattr(root_logger, '_sonar_logging_configured', False) or root_logger.handlers:
-        root_logger.setLevel(getattr(logging, __import__('os').getenv('SONAR_LOG_LEVEL', 'INFO').upper(), logging.INFO))
         logging.getLogger('websockets').setLevel(logging.WARNING)
         logging.getLogger('telegram').setLevel(logging.WARNING)
         logging.getLogger('httpx').setLevel(logging.WARNING)
@@ -65,7 +69,6 @@ def setup_logger():
     console_handler.setFormatter(log_format)
     console_handler.setLevel(logging.INFO)
 
-    root_logger.setLevel(getattr(logging, __import__('os').getenv('SONAR_LOG_LEVEL', 'INFO').upper(), logging.INFO))
     root_logger.addHandler(file_handler)
     root_logger.addHandler(console_handler)
 

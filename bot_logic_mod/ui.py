@@ -68,6 +68,7 @@ async def cancel_handler_func(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     from logging_config import redact
+    from telegram.error import NetworkError
     error=context.error
     # Telegram frequently expires callback query IDs when a busy event loop delays
     # an acknowledgement. These are expected transport/UI races, not application
@@ -82,6 +83,10 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             return
     # No update/message text, callback payload, command, credentials or locals are serialized.
     frames=traceback.extract_tb(error.__traceback__) if error and error.__traceback__ else []
+    if (update is None and isinstance(error, NetworkError) and not isinstance(error, BadRequest)
+            and any(frame.name == 'get_updates' for frame in frames)):
+        logger.warning('Telegram polling transport failed (%s); polling will retry',type(error).__name__)
+        return
     location=' → '.join(f'{os.path.basename(f.filename)}:{f.lineno}:{f.name}' for f in frames[-8:])
     uid=getattr(getattr(update,'effective_user',None),'id',None)
     summary=f'Error type={type(error).__name__} user={uid} at={location}'
