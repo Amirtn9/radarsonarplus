@@ -26,6 +26,11 @@ class Security:
                 if not part:continue
                 try:os.mkdir(part,0o700,dir_fd=directory)
                 except FileExistsError:pass
+                # Belt and braces: some kernels/filesystems accept O_NOFOLLOW on
+                # a directory symlink; refuse it explicitly before descending.
+                ancestor=os.stat(part,dir_fd=directory,follow_symlinks=False)
+                if stat.S_ISLNK(ancestor.st_mode) or not stat.S_ISDIR(ancestor.st_mode):
+                    raise OSError(errno.ELOOP,'Refusing to traverse a symlinked or non-directory key path component')
                 child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=directory)
                 os.close(directory);directory=child
             if secure_parent:os.fchmod(directory,0o700)

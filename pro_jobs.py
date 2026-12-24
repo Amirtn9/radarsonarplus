@@ -217,16 +217,18 @@ async def digest_job(context):
             try:
                 allowed,_=await asyncio.to_thread(store.db.check_access,uid)
                 if not allowed:continue
-                pref=await asyncio.to_thread(store.preferences,uid)
-                if quiet_now(pref):continue
                 data=await asyncio.to_thread(store.summary,uid)
                 c=data['configs'];s=data['servers']
                 msg=(f'📊 گزارش روزانه سونار\n🖥 سرور: {s["active"]}/{s["total"]} فعال\n'
                      f'🧩 کانفیگ: {c["healthy"]}/{c["total"]} سالم\n'
                      f'🚨 رخداد باز: {data["incidents"]}')
-                await context.bot.send_message(uid,msg)
-                await asyncio.to_thread(store.mark_digest,uid)
+                # Durable, once-per-day enqueue; delivery (quiet hours, channel
+                # routing, retries, deduplication) happens in the outbox flush.
+                await asyncio.to_thread(store.enqueue_digest,uid,msg)
             except Exception:log.exception('Daily digest failed for %s',uid)
+        if rows and context is not None:
+            from service_jobs import flush_notifications
+            await flush_notifications(context,store)
     finally:_RUNNING.remove('digest')
 
 async def cleanup_job(context):

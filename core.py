@@ -440,8 +440,20 @@ class ServerMonitor:
         payload = {"action": "get_stats"}
         res = await ServerMonitor.ws_send_command(ip, ws_port, password, payload)
 
-        if "error" in res:
-            return {"status": "Offline", "error": res["error"]}
+        if isinstance(res, dict) and "error" in res:
+            error = str(res.get("error") or "unknown")
+            # Only transport failures are evidence that the host is unreachable.
+            # A rejected/misconfigured agent (HTTP 200 instead of 101, protocol
+            # error, missing TLS enrolment, library missing) is Unknown: it must
+            # never accumulate as "server down" and trigger a false outage alert.
+            # os_error covers refused/unreachable/DNS failures during connect.
+            # Timeouts, closed sockets and handshake status codes can also be
+            # produced by a busy or misconfigured agent on a healthy host, so
+            # they stay Unknown; StatsManager then falls back to SSH, whose
+            # connectivity codes alone may classify the host as Offline.
+            unreachable = error.startswith("os_error")
+            return {"status": "Offline" if unreachable else "Unknown", "error": error,
+                    "transport": "wss", "agent_status": "Offline"}
 
         if not res or res.get('status') != 'Online':
             return {'status': 'Unknown', 'error': 'INVALID_AGENT_STATS'}

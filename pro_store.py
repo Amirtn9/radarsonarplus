@@ -438,6 +438,28 @@ class ProStore:
     def mark_digest(self,owner):
         self.db.execute('UPDATE pro_preferences SET last_digest_date=CURRENT_DATE WHERE owner_id=%s',(owner,))
 
+    def enqueue_digest(self,owner,message):
+        """Queue today's digest once in the durable outbox.
+
+        The outbox row (unique per owner and day) plus the per-destination
+        delivery receipt make the digest idempotent: a crash after Telegram
+        accepts the message can no longer send it twice on the next cycle.
+        Quiet hours, channel routing and tenant checks are applied by the
+        shared flush_notifications pipeline at delivery time.
+        """
+        with self.db.get_connection() as (conn,cur):
+            cur.execute('SELECT last_digest_date FROM pro_preferences WHERE owner_id=%s FOR UPDATE',(owner,))
+            if not cur.fetchone():
+                conn.commit();return False
+            cur.execute('SELECT CURRENT_DATE::text AS day')
+            day=cur.fetchone()['day']
+            cur.execute('''INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+                VALUES(%s,%s,'digest',%s) ON CONFLICT(event_key) DO NOTHING''',
+                (owner,f'digest:{int(owner)}:{day}',str(message)[:3500]))
+            cur.execute('UPDATE pro_preferences SET last_digest_date=CURRENT_DATE WHERE owner_id=%s',(owner,))
+            conn.commit()
+        return True
+
     def team(self,actor,owner=None):
         owner=self.workspace(actor,owner)
         legacy=self.db.execute('SELECT member_id,role,created_at FROM pro_team WHERE owner_id=%s ORDER BY member_id LIMIT 50',(owner,),fetch='all')
@@ -479,10 +501,14 @@ class ProStore:
             self.set_preference(actor,owner,'daily_digest',True)
 
     def should_notify(self,owner,event):
-        rows=self.db.execute('SELECT action,enabled FROM pro_rules WHERE owner_id=%s AND event=%s',
+        # Only explicit "notify" rules may silence alerts. A rule that merely
+        # adds the event to the digest (action='digest') must never suppress
+        # the immediate notification; without a notify rule the legacy
+        # behaviour (notify) is kept.
+        rows=self.db.execute("SELECT enabled FROM pro_rules WHERE owner_id=%s AND event=%s AND action='notify'",
                              (owner,event),fetch='all')
-        if not rows:return True  # legacy notification behavior
-        return any(r['action']=='notify' and r['enabled'] for r in rows)
+        if not rows:return True
+        return any(bool(r['enabled']) for r in rows)
 
     def cleanup(self,metrics_days=30,audit_days=90):
         with self.db.get_connection() as (conn,cur):

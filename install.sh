@@ -135,6 +135,27 @@ require_service_host() {
     die '/opt is mounted noexec. Executable virtual environments require an exec-enabled filesystem.'
   fi
 }
+
+# --check is an offline source/OS preflight: it must still validate sources on
+# a container or CI image that lacks the service-host tooling. Deployment
+# commands keep calling require_service_host and refuse to continue there.
+preflight_service_host() {
+  [[ -f /etc/os-release ]] || { warn 'Not a systemd OS; source validation only'; return 0; }
+  # shellcheck source=/dev/null
+  ( . /etc/os-release; case " ${ID:-} ${ID_LIKE:-} " in *ubuntu*|*debian*) exit 0;; *) exit 1;; esac ) \
+    || die 'Only Debian and Ubuntu are supported.'
+  local missing=() tool
+  for tool in systemctl apt-get runuser; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+  if (( ${#missing[@]} )); then
+    warn "This host lacks ${missing[*]}; source checks are valid, but install/update will refuse to run here."
+    return 0
+  fi
+  if command -v findmnt >/dev/null 2>&1 && findmnt -no OPTIONS -T /opt 2>/dev/null | tr ',' '\n' | grep -qx noexec;then
+    warn '/opt is mounted noexec; install/update will refuse to place virtual environments there.'
+    return 0
+  fi
+  require_service_host
+}
 ensure_directories() { install -d -m 0700 "$BACKUP_DIR"; install -d -m 0750 "$LOG_DIR"; touch "$INSTALL_LOG"; chmod 0600 "$INSTALL_LOG"; }
 # Only resources created for this project may be detected/removed.
 app_database_exists() {
@@ -626,7 +647,7 @@ PY
   else
     warn 'Source manifest is missing; release integrity could not be verified.'
   fi
-  if [[ -f /etc/os-release ]]; then require_service_host; else warn 'Not a systemd OS; source validation only'; fi
+  preflight_service_host
   ok 'Source preflight completed. It does not verify live network services.'
 }
 ensure_python_version() {

@@ -46,7 +46,7 @@ def mark_notification(db,ident,result):
     else:
         db.execute("""UPDATE pro_notification_outbox SET attempts=attempts+1,claimed_until=NULL,
             next_attempt_at=NOW()+((LEAST(3600,30*POWER(2,LEAST(attempts,7))))::INTEGER * INTERVAL '1 second'),
-            dead_at=CASE WHEN attempts>=7 THEN NOW() ELSE NULL END,
+            dead_at=CASE WHEN attempts+1>=7 THEN NOW() ELSE NULL END,
             last_error='TELEGRAM_SEND_FAILED' WHERE id=%s AND sent_at IS NULL""",(ident,))
 
 
@@ -82,6 +82,12 @@ async def flush_notifications(context, pro=None):
                 usage = event
             elif event == 'recovery':
                 usage = 'server_recovery'
+            elif event in ('config_report', 'server_report', 'digest'):
+                # Reports and the daily digest share the user's single
+                # «گزارش‌ها» destination; send_notification maps it to 'report'.
+                # (Previously config_report fell into the config_* branch and
+                # was routed to 'configs' channels instead.)
+                usage = 'report'
             elif event.startswith('config_'):
                 usage = 'configs'
             elif event.startswith('service_'):
