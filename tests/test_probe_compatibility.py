@@ -218,3 +218,31 @@ async def test_probe_result_identifies_selected_agent_without_endpoint_matching(
     assert ok
     assert result['measurement_node']=={'ip':'192.0.2.9','port':8080}
     assert result['status']=='Unknown'
+
+
+def test_flat_conversion_rejects_conflict_and_unsupported_fields_atomically():
+    good={'protocol':'vless','settings':{'vnext':[{'address':'safe.example','port':443,
+        'users':[{'id':UUID,'encryption':'none'}]}]}}
+    variations=[
+        {'protocol':'vless','settings':{'address':'different.example','vnext':[{'address':'safe.example','port':443,'users':[{'id':UUID}]}]}},
+        {'protocol':'vmess','settings':{'vnext':[{'address':'safe.example','port':443,'users':[{'id':UUID,'alterId':16}]}]}},
+        {'protocol':'vless','settings':{'vnext':[{'address':'safe.example','port':443,'users':[{'id':UUID},{'id':'another'}]}]}},
+        {'protocol':'trojan','settings':{'servers':[{'address':'safe.example','port':443,'password':'fixture','unmappedField':1}]}},
+        {'protocol':'shadowsocks','settings':{'servers':[{'address':'safe.example','port':443,'users':[{'password':'fixture'}]}]}}
+    ]
+    for bad in variations:
+        profile={'outbounds':[copy.deepcopy(good),bad]}
+        original=copy.deepcopy(profile)
+        with pytest.raises(ValueError,match='XRAY_CONFIG_UNSUPPORTED'):
+            agent._normalize_latest_outbounds(profile)
+        assert profile==original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code',['TIMEOUT','DNS_ERROR','TLS_ERROR','AGENT_BUSY'])
+async def test_old_agent_measurement_failure_is_inconclusive(monkeypatch,code):
+    from core import ServerMonitor
+    async def send(*args,**kwargs):return {'status':'Fail','error_code':code,'ping':0,'jitter':0}
+    monkeypatch.setattr(ServerMonitor,'ws_send_command',send)
+    ok,result=await ServerMonitor._ws_test_config_unmetered('192.0.2.9',8080,None,'synthetic-link')
+    assert ok and result['status']=='Unknown' and result['ping'] is None

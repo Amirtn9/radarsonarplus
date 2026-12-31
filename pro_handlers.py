@@ -369,7 +369,7 @@ async def probe(update,context):
     uid=update.effective_user.id;owner=owned_context(update,context);cid=int(args[0]);now=time.monotonic()
     try:
         await invoke(store.require,uid,owner,write=True)
-        cfg=await invoke(store.db.execute,"SELECT id,link FROM tunnel_configs WHERE owner_id=%s AND id=%s AND type IN ('single','sub_item','json')",(owner,cid),fetch='one')
+        cfg=await invoke(store.db.execute,"SELECT id,link,config_revision FROM tunnel_configs WHERE owner_id=%s AND id=%s AND type IN ('single','sub_item','json')",(owner,cid),fetch='one')
         if not cfg:raise ValueError('کانفیگ پیدا نشد.')
     except (PermissionError,ValueError) as exc:
         await display(update,'⛔ '+e(exc));return
@@ -382,15 +382,21 @@ async def probe(update,context):
     if not monitors:await display(update,'نود مانیتورینگ فعالی تنظیم نشده است.');return
     from tunnel_logic import tunnel_manager
     from pro_jobs import _record
+    from user_errors import UserError
     texts=[]
     for monitor in monitors:
         label=probe_node_label(owner,monitor,SUPER_ADMIN_ID)
         try:
-            ok,data=await asyncio.wait_for(tunnel_manager._test_via_ws(monitor,cfg['link'],size=.25,timeout=35,owner_id=owner),timeout=42)
+            ok,data=await asyncio.wait_for(tunnel_manager._test_via_ws(monitor,cfg['link'],size=.25,timeout=65,owner_id=owner),timeout=85)
             result=data if ok and isinstance(data,dict) else {'status':'Unknown'}
         except Exception:
             result={'status':'Unknown'}
-        await invoke(_record,owner,cid,label,result)
+        try:
+            await invoke(_record,owner,cid,label,result,expected_revision=cfg['config_revision'])
+        except UserError as exc:
+            if str(exc)!='CONFIG_CHANGED_DURING_PROBE':raise
+            await display(update,'⚪ کانفیگ هنگام سنجش تغییر کرد؛ نتیجه قدیمی ذخیره نشد.')
+            return
         texts.append(f'{"✅" if result.get("status")=="OK" else "❌" if result.get("status")=="Fail" else "⚪"} {e(label)} | {e(result.get("ping","?"))} ms')
     await invoke(store.audit,owner,uid,'manual_probe',f'config:{cid}')
     await display(update,'🌐 <b>تست چندنقطه‌ای کانفیگ</b>\n'+ '\n'.join(texts) +'\n\nتست موفق از یک منطقه، سلامت در همه مناطق را تضمین نمی‌کند.',kb(nav()))

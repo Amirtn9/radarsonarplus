@@ -101,3 +101,84 @@ def test_site_operations_validate_without_touching_database():
             return no_ip,no_link,mismatch
     results=asyncio.run(checks())
     assert [r.status_code for r in results]==[400,400,400]
+
+
+def _heartbeat_fixture(monkeypatch):
+    from unittest.mock import Mock, AsyncMock
+    import database, settings, monitor_fleet, agent_traffic
+    from core import ServerMonitor
+    db=Mock()
+    db.execute.return_value={'last_server_id':0}
+    monkeypatch.setattr(settings,'SUPER_ADMIN_ID',999)
+    monkeypatch.setattr(database,'Database',lambda:db)
+    monkeypatch.setattr(monitor_fleet,'relay_candidates',lambda *args:[
+        {'id':1,'ip':'192.0.2.1','ws_port':12345,'enabled':True,'approved_by':999}])
+    sample=Mock()
+    record=Mock()
+    send=AsyncMock()
+    monkeypatch.setattr(agent_traffic,'record_sample',sample)
+    monkeypatch.setattr(monitor_fleet,'record_probe',record)
+    monkeypatch.setattr(ServerMonitor,'ws_send_command',send)
+    return db,record,send,sample
+
+
+def test_heartbeat_db_write_failure_is_not_agent_timeout(monkeypatch):
+    import psycopg2
+    from monitor_fleet import fleet_heartbeat_job
+    db,record,send,sample=_heartbeat_fixture(monkeypatch)
+    send.return_value={'status':'Online','cpu':12,'capabilities':{'xray_ready':True,'ssh_relay':True}}
+    record.side_effect=psycopg2.OperationalError('synthetic persistence failure')
+    asyncio.run(fleet_heartbeat_job(None))
+    record.assert_called_once()
+    assert record.call_args.args[2] is True
+    sample.assert_not_called()
+
+
+@pytest.mark.parametrize('outcome,expected',[
+    ({'error':'timeout'},'WSS_TIMEOUT'),
+    ({'error':'invalid_json'},'WSS_VERIFICATION_FAILED'),
+    ({'error':'transport unavailable','error_code':'AGENT_TRANSPORT_LOOKUP_UNAVAILABLE'},None),
+])
+def test_heartbeat_distinguishes_timeout_invalid_response_and_local_db_failure(monkeypatch,outcome,expected):
+    from monitor_fleet import fleet_heartbeat_job
+    db,record,send,sample=_heartbeat_fixture(monkeypatch)
+    send.return_value=outcome
+    asyncio.run(fleet_heartbeat_job(None))
+    if expected is None:
+        record.assert_not_called()
+    else:
+        record.assert_called_once_with(db,1,False,None,None,expected,None)
+    sample.assert_not_called()
+
+
+def test_fleet_install_database_claim_failure_does_not_start_or_repeat_install(monkeypatch):
+    import psycopg2
+    from unittest.mock import Mock
+    import database, settings, monitor_fleet
+    from core import ServerMonitor
+    db=Mock()
+    monkeypatch.setattr(settings,'SUPER_ADMIN_ID',999)
+    monkeypatch.setattr(database,'Database',lambda:db)
+    claim=Mock(side_effect=psycopg2.OperationalError('synthetic checkout failure'))
+    install=Mock()
+    monkeypatch.setattr(monitor_fleet,'claim_install',claim)
+    monkeypatch.setattr(ServerMonitor,'install_agent_service',install)
+    asyncio.run(monitor_fleet.fleet_install_job(None))
+    claim.assert_called_once_with(db,999)
+    install.assert_not_called()
+    db.execute.assert_not_called()
+
+
+def test_agent_transport_database_failure_is_structured_local_failure(monkeypatch):
+    from unittest.mock import Mock,AsyncMock
+    import psycopg2
+    import database,core
+    db=Mock()
+    db.get_agent_transport.side_effect=psycopg2.OperationalError('synthetic connection failure')
+    monkeypatch.setattr(database,'Database',lambda:db)
+    send=AsyncMock()
+    monkeypatch.setattr(core.GLOBAL_WS_POOL,'request',send)
+    result=asyncio.run(core.ServerMonitor.ws_send_command('192.0.2.1',12345,None,{'action':'get_stats'}))
+    assert result['error_code']=='AGENT_TRANSPORT_LOOKUP_UNAVAILABLE'
+    assert 'synthetic' not in result['error']
+    send.assert_not_awaited()

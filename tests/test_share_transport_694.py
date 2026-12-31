@@ -1,5 +1,6 @@
 """Generic share-format regressions; no customer endpoints or credentials."""
 import base64
+import copy
 import json
 import os
 import subprocess
@@ -7,7 +8,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from monitor_agent import parse_xray_config, needs_compatibility_core
+from monitor_agent import parse_xray_config, needs_compatibility_core, build_probe_config, _normalize_latest_outbounds
 
 UUID='00000000-0000-4000-8000-000000000001'
 KEY=base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('=')
@@ -69,10 +70,20 @@ def test_vless_xhttp_uri_keeps_mode_host_path_and_extra():
 def test_real_pinned_core_accepts_synthetic_transport_combinations(link,source,tmp_path):
     config=tmp_path/'synthetic.json'
     outbound=parse_xray_config(link)
+    original=copy.deepcopy(outbound)
+    # Exercise the production serialization path (parser output remains legacy
+    # for compatibility). Latest Xray rejects the legacy nested settings.
+    profile=build_probe_config(outbound,18080)
     binary=os.environ['SONAR_TEST_XRAY_BIN']
     if needs_compatibility_core(outbound):
         binary=os.getenv('SONAR_TEST_XRAY_COMPAT_BIN')
         if not binary:pytest.skip('Verified plaintext compatibility runtime is required')
-    config.write_text(json.dumps({'outbounds':[outbound]}))
+    else:
+        _normalize_latest_outbounds(profile)
+        assert 'vnext' not in profile['outbounds'][0]['settings']
+        assert profile['outbounds'][0]['settings']['id']==UUID
+    assert outbound==original
+    assert profile['outbounds'][0]['streamSettings']==original['streamSettings']
+    config.write_text(json.dumps(profile))
     result=subprocess.run([binary,'run','-test','-config',str(config)],capture_output=True,text=True,timeout=10)
     assert result.returncode==0,result.stdout+result.stderr

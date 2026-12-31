@@ -23,12 +23,15 @@ def search(store,service,actor,query):
         AND (s.agent_id IS NOT NULL OR EXISTS(SELECT 1 FROM monitor_fleet_nodes f WHERE f.server_id=s.id))
         AND (s.name ILIKE %s OR s.ip ILIKE %s OR s.id::text ILIKE %s) ORDER BY s.id LIMIT 10''',(owner,term,term,term),'all'),
         lambda r:f'/servers/{r["id"]}?section=connection',lambda r:'Agent متعلق به فضای کاری')
-    # Filter shared nodes by their public label/ID, never by another owner's hidden IP/name.
+    # Same ownership/approval rules as the fleet inventory. Only the public
+    # label/ID can match; a customer's search cannot discover a hidden name/IP.
+    admin_id=int(service.billing.admin_id or 0)
     add('agent',store.db.execute('''SELECT s.id,'نود عمومی تأییدشده' name FROM servers s
         JOIN monitor_fleet_nodes f ON f.server_id=s.id WHERE s.owner_id<>%s AND s.is_active=1
-        AND f.enabled AND f.approved_by IS NOT NULL AND NOT f.admin_only AND f.offered_by=s.owner_id
+        AND f.enabled AND f.approved_by=%s
+        AND (s.owner_id=%s OR (NOT f.admin_only AND f.offered_by=s.owner_id))
         AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
-        AND ('نود عمومی تأییدشده' ILIKE %s OR s.id::text ILIKE %s) ORDER BY s.id LIMIT 10''',(owner,term,term),'all'),
+        AND ('نود عمومی تأییدشده' ILIKE %s OR s.id::text ILIKE %s) ORDER BY s.id LIMIT 10''',(owner,admin_id,admin_id,term,term),'all'),
         lambda r:f'/fleet?agent={r["id"]}',lambda r:'Agent عمومی با رضایت مالک و تأیید مدیر')
     caps=service.billing.permissions(actor)
     if 'users.read' in caps:

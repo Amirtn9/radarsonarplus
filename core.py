@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 import paramiko
+import psycopg2
+from psycopg2.pool import PoolError
 import jdatetime
 from settings import BASE_DIR, KEY_FILE, AGENT_FILE_PATH, AGENT_PORT
 import matplotlib
@@ -296,7 +298,12 @@ class ServerMonitor:
         try:
             from database import Database
             from runtime import run_sync
-            dedicated_token, tls_cert = await run_sync(Database().get_agent_transport, str(ip), int(ws_port))
+            try:
+                dedicated_token, tls_cert = await run_sync(Database().get_agent_transport, str(ip), int(ws_port))
+            except (psycopg2.OperationalError, PoolError):
+                # Failure in the local control plane is not an Agent outage.
+                logger.warning("Agent transport credentials temporarily unavailable")
+                return {"error": "Agent transport lookup unavailable", "error_code": "AGENT_TRANSPORT_LOOKUP_UNAVAILABLE"}
             if not dedicated_token or not tls_cert:
                 return {"error": "Agent is not TLS-enrolled; reinstall/repair the agent"}
             return await GLOBAL_WS_POOL.request(
@@ -334,27 +341,30 @@ class ServerMonitor:
     async def agent_request(monitor, link, size=0.5, timeout=60, uid=None):
         from tunnel_logic import tunnel_manager
         async with tunnel_manager._user_sem(uid or monitor.get('owner_id')), tunnel_manager.global_sem:
-            # Additive, consent-bound multi-agent scheduling; legacy monitor is
-            # retained whenever no recently healthy enrolled pool node exists.
+            # Never keep a stale caller-supplied node when authorization or
+            # current fleet selection fails. No unapproved legacy fallback.
             lease=None
             if uid is not None:
                 from database import Database
                 from runtime import run_sync
-                from monitor_fleet import claim_test_node, select_monitor_row, finish_test_node
+                from monitor_fleet import claim_test_node, finish_test_node
                 from settings import SUPER_ADMIN_ID
                 database=Database()
                 try:
                     lease=await run_sync(claim_test_node,database,int(uid),SUPER_ADMIN_ID)
                 except Exception:
-                    logger.exception('Fleet lease unavailable, using legacy monitor')
-                if lease: monitor=lease
-                else:
-                    selected=await run_sync(select_monitor_row,database,int(uid),SUPER_ADMIN_ID)
-                    if selected:monitor=selected
+                    logger.warning('Fleet lease unavailable')
+                if not lease:
+                    return False,json.dumps({'status':'Unknown','error_code':'MONITOR_NODE_UNAVAILABLE'})
+                monitor=lease
             successful=False
             try:
                 port=int(monitor.get('ws_port') or AGENT_PORT)
                 if str(link).startswith(('https://','http://')):
+                    if uid is not None:
+                        from monitor_fleet import probe_endpoint_allowed
+                        if not await run_sync(probe_endpoint_allowed,database,SUPER_ADMIN_ID,uid,monitor['ip'],port):
+                            return False,json.dumps({'status':'Unknown','error_code':'MONITOR_NODE_UNAVAILABLE'})
                     result=await ServerMonitor.ws_send_command(monitor['ip'],port,None,{'action':'fetch_sub','link':link},timeout)
                     successful=isinstance(result,dict) and not result.get('error')
                     if not successful:return False,json.dumps(result,ensure_ascii=False)
@@ -394,7 +404,15 @@ class ServerMonitor:
         if owner_id is None and actor:owner_id=await run_sync(db.workspace_owner,actor)
         lease=await run_sync(start_probe,db,int(owner_id)) if owner_id is not None else None
         try:
-            return await ServerMonitor._ws_test_config_unmetered(ip,ws_port,token,link,size=size,timeout=timeout)
+            if owner_id is not None:
+                from monitor_fleet import probe_endpoint_allowed
+                from settings import SUPER_ADMIN_ID
+                if not await run_sync(probe_endpoint_allowed,db,SUPER_ADMIN_ID,owner_id,ip,ws_port):
+                    return False,{'status':'Unknown','error_code':'MONITOR_NODE_UNAVAILABLE'}
+            ok,result=await ServerMonitor._ws_test_config_unmetered(ip,ws_port,token,link,size=size,timeout=timeout)
+            if owner_id is not None and isinstance(result,dict):
+                result={k:v for k,v in result.items() if k!='measurement_node'}
+            return ok,result
         finally:
             if lease:await asyncio.shield(run_sync(finish_probe,db,lease))
 
@@ -415,6 +433,10 @@ class ServerMonitor:
         res = await ServerMonitor.ws_send_command(ip, ws_port, token, payload, timeout=max(65,float(timeout)))
 
         if isinstance(res,dict):
+            # Older Agents may mark a failed measurement target as a failed
+            # config. An explicit diagnostic error is inconclusive, not proof.
+            if res.get('status')=='Fail' and (res.get('error_code') or res.get('error')):
+                res={**res,'status':'Unknown','score':0,'ping':None,'jitter':None}
             res={**res,'measurement_node':{'ip':str(ip),'port':int(ws_port)}}
             if res.get('status')=='OK':
                 import math

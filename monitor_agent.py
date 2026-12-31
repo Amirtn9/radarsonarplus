@@ -841,20 +841,27 @@ def needs_compatibility_core(profile):
 
 
 def _normalize_latest_outbounds(config):
-    """Translate legacy single-server outbounds to Xray's flat settings schema."""
-    containers={
-        'vless':'vnext',
-        'vmess':'vnext',
-        'trojan':'servers',
-        'shadowsocks':'servers',
+    """Atomically translate supported legacy profiles; reject ambiguous data.
+
+    Flat fields are taken from the official v26.12.31 infra/conf outbound
+    structs. Unknown legacy fields must not be silently ignored by Go's JSON
+    decoder; a future mapping requires an explicit compatibility review.
+    """
+    schema={
+        'vless':('vnext',{'address','port','level','email','id','flow','seed','encryption',
+                         'multiplex','reverse','testpre','testseed'}),
+        'vmess':('vnext',{'address','port','level','email','id','security','experiments','multiplex'}),
+        'trojan':('servers',{'address','port','level','email','password'}),
+        'shadowsocks':('servers',{'address','port','level','email','method','password'}),
     }
+    replacements=[]
     for outbound in config.get('outbounds') or ([config] if config.get('protocol') else []):
-        if not isinstance(outbound,dict):
-            continue
-        legacy_key=containers.get(outbound.get('protocol'))
+        if not isinstance(outbound,dict):continue
+        mapping=schema.get(outbound.get('protocol'))
         settings=outbound.get('settings')
-        if not legacy_key or not isinstance(settings,dict) or legacy_key not in settings:
-            continue
+        if not mapping or not isinstance(settings,dict):continue
+        legacy_key,allowed=mapping
+        if legacy_key not in settings:continue
         endpoints=settings[legacy_key]
         if not isinstance(endpoints,list) or len(endpoints)!=1 or not isinstance(endpoints[0],dict):
             raise ValueError('XRAY_CONFIG_UNSUPPORTED')
@@ -867,18 +874,27 @@ def _normalize_latest_outbounds(config):
             user_fields=copy.deepcopy(users[0])
             if outbound['protocol']=='vmess':
                 alter_id=user_fields.pop('alterId',0)
-                if alter_id not in (0,'0',None):
+                if type(alter_id) not in (int,str) or alter_id not in (0,'0'):
                     raise ValueError('XRAY_CONFIG_UNSUPPORTED')
-        else:
-            users=endpoint.pop('users',None)
-            if users is not None:
-                if not isinstance(users,list) or len(users)!=1 or not isinstance(users[0],dict):
+        elif 'users' in endpoint:
+            # The removed Trojan/SS server format did not define nested users.
+            raise ValueError('XRAY_CONFIG_UNSUPPORTED')
+        flat={}
+        for fields in ({k:v for k,v in settings.items() if k!=legacy_key},endpoint,user_fields):
+            for key,value in fields.items():
+                # Even an already duplicated value is ambiguous between the
+                # legacy top-level, endpoint and user scopes.
+                if key not in allowed or key in flat:
                     raise ValueError('XRAY_CONFIG_UNSUPPORTED')
-                user_fields=copy.deepcopy(users[0])
-        flat={key:copy.deepcopy(value) for key,value in settings.items() if key!=legacy_key}
-        flat.update(endpoint)
-        flat.update(user_fields)
-        outbound['settings']=flat
+                flat[key]=copy.deepcopy(value)
+        # A core should not infer endpoint/user from a different scope.
+        if not {'address','port'}<=endpoint.keys():
+            raise ValueError('XRAY_CONFIG_UNSUPPORTED')
+        if outbound['protocol'] in ('vless','vmess') and 'id' not in user_fields:
+            raise ValueError('XRAY_CONFIG_UNSUPPORTED')
+        replacements.append((outbound,flat))
+    # No partial mutation of a multi-outbound configuration if one is invalid.
+    for outbound,flat in replacements:outbound['settings']=flat
 
 
 @lru_cache(maxsize=8)

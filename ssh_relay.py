@@ -269,27 +269,16 @@ def eligible_relay_nodes(db, admin_id, *, user_id=None, exclude_ip=None, limit=5
     """
     if not admin_id:
         return []
-    from monitor_fleet import score, policy
+    # The canonical selector already checks approval, opt-in, TLS/token,
+    # fresh health, priority and relay readiness. No weaker legacy fallback
+    # or second admin_only filter may contradict that policy.
     try:
         from monitor_fleet import available_relay_nodes
-        pool = available_relay_nodes(db, admin_id, user_id=user_id, exclude_ip=exclude_ip)
-        strategy = policy(db)
-    except (ImportError, AttributeError, TypeError, LookupError, RuntimeError):
-        # Compatibility for isolated/older installs; this path retains the Iran-only pool.
-        try:
-            from monitor_fleet import available, score, policy
-            pool = available(db, admin_id, int(user_id if user_id is not None else admin_id))
-            strategy = policy(db)
-        except (AttributeError, TypeError, LookupError, RuntimeError):
-            return []
-    effective_user=int(user_id if user_id is not None else admin_id)
-    entries = [r for r in pool if (effective_user==int(admin_id) or not r.get('admin_only'))
-               and r.get('enabled') and r.get('approved_by') is not None
-               and r.get('ip') != exclude_ip and r.get('relay_ready') is True
-               and r.get('tls_enrolled', True) is not False
-               and score(r, strategy) != float('inf')]
-    entries.sort(key=lambda r:(int(r.get('route_priority') or 100), score(r, strategy), int(r['id'])))
-    return entries[:max(0, min(int(limit), 8))]
+        entries=available_relay_nodes(db,admin_id,user_id=user_id,exclude_ip=exclude_ip)
+    except (ImportError,AttributeError,TypeError,LookupError,RuntimeError):
+        return []
+    return entries[:max(0,min(int(limit),8))]
+
 
 def retryable_direct_error(code):
     """NEVER bypass an invalid fingerprint or rejected credentials."""

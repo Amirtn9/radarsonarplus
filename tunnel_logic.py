@@ -67,6 +67,8 @@ def probe_note(data):
         'XRAY_ERROR':'پردازش هسته متوقف شد؛ Agent و سازگاری کانفیگ را بررسی کنید.',
         'XRAY_CORE_START_FAILED':'هسته تست اجرا نشد؛ این نتیجه اثبات قطعی کانفیگ نیست.',
         'XRAY_COMPAT_NOT_READY':'این کانفیگ بدون TLS به هسته سازگار نیاز دارد؛ Agent را از بخش نصب/تعمیر به‌روز کنید.',
+        'MONITOR_NODE_UNAVAILABLE':'Agent مجاز و سالم در دسترس نیست؛ نتیجه کانفیگ نامشخص است.',
+        'XRAY_CONFIG_UNSUPPORTED':'تبدیل ایمن این ساختار به نسخه جدید Xray ممکن نیست؛ کانفیگ تغییر نکرد.',
         'CONFIG_UNSUPPORTED':'Agent این قالب کانفیگ را نخواند؛ کانفیگ قطع‌شده تشخیص داده نشده است.',
         'XRAY_CONFIG_INVALID':'هسته تنظیمات این کانفیگ را نپذیرفت؛ قالب لینک و نسخه Agent را بررسی کنید.',
         'XRAY_ASSET_MISSING':'فایل‌های مورد نیاز هسته موجود نیستند؛ نصب/تعمیر Agent لازم است.',
@@ -112,9 +114,13 @@ class TunnelLogic:
         ip, ws_port, token = self._agent_creds(monitor)
         return await ServerMonitor.ws_test_config(ip,ws_port,token,link,size=size,timeout=timeout,owner_id=owner_id)
 
-    async def _fetch_sub_links(self, monitor: dict, sub_link: str, timeout: int = 60):
+    async def _fetch_sub_links(self, monitor: dict, sub_link: str, owner_id, timeout: int = 60):
         """دریافت لیست کانفیگ‌های داخل یک لینک اشتراک از طریق ایجنت."""
         ip, ws_port, token = self._agent_creds(monitor)
+        from monitor_fleet import probe_endpoint_allowed
+        from settings import SUPER_ADMIN_ID
+        if not await run_sync(probe_endpoint_allowed,self.db,SUPER_ADMIN_ID,owner_id,ip,ws_port):
+            return False,'MONITOR_NODE_UNAVAILABLE',None
         res = await ServerMonitor.ws_send_command(
             ip, ws_port, token,
             {"action": "fetch_sub", "link": sub_link},
@@ -163,9 +169,10 @@ class TunnelLogic:
             fresh = [r for r in rows if r[3] not in previous]
             for r in common:
                 # Unknown means no test, not a measured regression. Keep the
-                # previous metrics and score; record Unknown as current status.
+                # previously measured status, metrics and score. The refresh report
+                # still exposes the inconclusive current attempt separately.
                 if r[7] == 'Unknown':
-                    cur.execute("""UPDATE tunnel_configs SET name=%s, last_status='Unknown'
+                    cur.execute("""UPDATE tunnel_configs SET name=%s
                                    WHERE owner_id=%s AND parent_sub_id=%s AND type='sub_item' AND link=%s""",
                                 (r[4],uid,sub_id,r[3]))
                 else:
@@ -267,7 +274,7 @@ class TunnelLogic:
         sub_link = sub['link']
         sub_id = sub['id']
         await self._refresh_state(uid,sub_id,'fetching')
-        ok, links, sub_info = await self._fetch_sub_links(monitor, sub_link)
+        ok, links, sub_info = await self._fetch_sub_links(monitor, sub_link, uid)
         if not ok:
             await self._refresh_state(uid,sub_id,'failed',error='SUB_FETCH_FAILED')
             return [f"❌ خطا در دریافت اشتراک از نود مانیتورینگ: {links}"]
@@ -314,8 +321,8 @@ class TunnelLogic:
             full_name = f"{sub_name} | {str(c_name)[:180]}"
             score = data.get('score',0) if status=='OK' else 0
             rows.append((uid,sub_id,'sub_item',item['link'],full_name,now_dt,score,status,
-                         data.get('ping') if data else None,data.get('jitter') if data else None,
-                         data.get('down') if data else None,data.get('up') if data else None))
+                         data.get('ping') if status=='OK' else None,data.get('jitter') if status=='OK' else None,
+                         data.get('down') if status=='OK' else None,data.get('up') if status=='OK' else None))
             if status=='OK':
                 report_lines.append(f"<b>{html.escape(str(c_name))}</b>\n"
                                     f"├ 📶 Ping: <code>{data.get('ping',0)}</code>\n"
@@ -329,7 +336,9 @@ class TunnelLogic:
             await self._refresh_state(uid,sub_id,'failed',error='SUB_SAVE_FAILED')
             return ['❌ ذخیره کانفیگ‌ها ناموفق بود؛ داده قبلی حفظ شد.']
         await self._refresh_state(uid,sub_id,'ready',extracted=len(unique),healthy=counts['OK'])
-        node_label=html.escape(str(monitor.get('name') or monitor.get('ip') or 'نامشخص')[:120])
+        from monitor_fleet import probe_node_display
+        from settings import SUPER_ADMIN_ID
+        node_label=html.escape(probe_node_display(uid,monitor,SUPER_ADMIN_ID))
         report_lines.insert(0, f"📍 نود سنجش: {node_label}\n"
                                f"🔄 همگام‌سازی: {diff['added']} جدید | {diff['removed']} حذف‌شده | {diff['kept']} بدون تغییر\n"
                                f"✅ سالم از این نود: {counts['OK']} | ❌ سنجش ناموفق: {counts['Fail']} | ⚪ نامشخص: {counts['Unknown']}")

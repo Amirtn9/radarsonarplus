@@ -682,6 +682,10 @@ def test_probe_snapshot_updates_counts_and_unknown_does_not_mark_down(isolated_d
     pro_jobs._record(901,cid,'scheduled:1',{'status':'Unknown','msg':'XRAY_NOT_READY'})
     assert pro.summary(901)['configs']['healthy']==1
     assert db.execute('SELECT COUNT(*) n FROM pro_metrics',fetch='one')['n']==1
+    pro_jobs._record(901,cid,'scheduled:1',{'status':'Fail','error_code':'TIMEOUT'})
+    assert pro.summary(901)['configs']['healthy']==1
+    assert db.execute('SELECT COUNT(*) n FROM pro_metrics',fetch='one')['n']==1
+    pro_jobs._record(901,cid,'scheduled:1',{'status':'OK','ping':80})
     pro_jobs._record(901,cid,'scheduled:1',{'status':'OK','ping':float('nan'),'jitter':0})
     assert db.execute('SELECT COUNT(*) n FROM pro_metrics',fetch='one')['n']==1
     pro_jobs._record(901,cid,'scheduled:1',{'status':'Fail'})
@@ -1197,7 +1201,7 @@ def test_global_search_categories_scopes_sharing_and_no_secrets(isolated_databas
     db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'fixture','Needle incident')",(server,))
     foreign=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(902,'Needle hidden','192.0.2.99') RETURNING id",fetch='one')['id']
     db.execute("INSERT INTO monitor_fleet_nodes(server_id,offered_by,approved_by,enabled) VALUES(%s,901,901,TRUE)",(foreign,))
-    pro=ProStore(db);service=SimpleNamespace(billing=SimpleNamespace(permissions=lambda actor:[]))
+    pro=ProStore(db);service=SimpleNamespace(billing=SimpleNamespace(admin_id=901,permissions=lambda actor:[]))
     found=search(pro,service,901,'Needle')
     assert {r['kind'] for r in found}=={'server','config','service','incident','agent'}
     assert 'Needle hidden' not in str(found) and 'never-return' not in str(found)
@@ -1209,6 +1213,10 @@ def test_global_search_categories_scopes_sharing_and_no_secrets(isolated_databas
     shared=search(pro,service,901,'نود عمومی')
     assert len(shared)==1 and shared[0]['name']=='نود عمومی تأییدشده'
     assert search(pro,service,901,'192.0.2.99')==[]
+    db.execute('UPDATE monitor_fleet_nodes SET approved_by=902 WHERE server_id=%s',(foreign,))
+    assert search(pro,service,901,'نود عمومی')==[]
+    db.execute('UPDATE monitor_fleet_nodes SET approved_by=901,enabled=TRUE,admin_only=TRUE WHERE server_id=%s',(server,))
+    assert search(pro,service,902,'نود عمومی')[0]['id']==server
     for n in range(12):db.execute('INSERT INTO servers(owner_id,name,ip) VALUES(901,%s,%s)',(f'Needle bounded {n}',f'192.0.3.{n+1}'))
     assert sum(row['kind']=='server' for row in search(pro,service,901,'Needle'))==10
 
@@ -1257,3 +1265,48 @@ def test_enrolled_agent_port_cannot_be_changed_before_verified_repair(isolated_d
         db.update_server_ws_port(sid,8082,901)
     assert db.execute('SELECT ws_port FROM servers WHERE id=%s',(sid,),fetch='one')['ws_port']==8081
     assert db.update_server_ws_port(sid,8081,901)
+
+
+def test_fleet_consent_enrollment_health_and_revocation_real_sql(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from monitor_fleet import (available_probe_nodes, available_relay_nodes, select_monitor_row,
+                               claim_test_node, finish_test_node, probe_endpoint_allowed, offer, approve)
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute('INSERT INTO users(user_id) VALUES(901),(902),(903)')
+    def make_node(n,owner,offered,approved,*,private=False,healthy=True,cert='fixture',token='fixture',enabled=True):
+        ip=f'192.0.2.{n}'
+        agent=db.execute('''INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+            VALUES(%s,22,8080,%s,%s) RETURNING id''',(ip,token,cert),fetch='one')['id']
+        sid=db.execute('''INSERT INTO servers(owner_id,name,ip,port,ws_port,agent_id,location_type)
+            VALUES(%s,%s,%s,22,8080,%s,'ir') RETURNING id''',(owner,f'fixture-{n}',ip,agent),fetch='one')['id']
+        db.execute('''INSERT INTO monitor_fleet_nodes(server_id,offered_by,approved_by,enabled,admin_only,
+            last_probe_ok,last_probe_at,latency_ms,cpu_pct,relay_ready)
+            VALUES(%s,%s,%s,%s,%s,%s,NOW(),10,10,TRUE)''',(sid,offered,approved,enabled,private,healthy))
+        return sid
+    platform=make_node(10,901,901,901,private=True)
+    shared=make_node(11,903,903,901)
+    own=make_node(12,902,902,901,private=True)
+    private=make_node(13,903,903,901,private=True)
+    forged=make_node(14,903,901,901)
+    bad_approval=make_node(15,903,903,902)
+    no_tls=make_node(16,903,903,901,cert='')
+    no_token=make_node(17,903,903,901,token='')
+    unhealthy=make_node(18,903,903,901,healthy=False)
+    stale=make_node(19,903,903,901)
+    disabled=make_node(20,903,903,901,enabled=False)
+    db.execute("UPDATE monitor_fleet_nodes SET last_probe_at=NOW()-INTERVAL '6 minutes' WHERE server_id=%s",(stale,))
+    assert {r['id'] for r in available_probe_nodes(db,901,902)}=={platform,shared,own}
+    assert {r['id'] for r in available_probe_nodes(db,901,901)}=={platform,shared}
+    assert {r['id'] for r in available_relay_nodes(db,901,user_id=902)}=={platform,shared}
+    for i in (10,11,12):assert probe_endpoint_allowed(db,901,902,f'192.0.2.{i}',8080)
+    for i in range(13,21):assert not probe_endpoint_allowed(db,901,902,f'192.0.2.{i}',8080)
+    assert select_monitor_row(db,902,901)['id'] in {platform,shared,own}
+    lease=claim_test_node(db,902,901)
+    assert lease['id'] in {platform,shared,own}
+    assert finish_test_node(db,lease['id'],True,lease['lease_id'])
+    with pytest.raises(PermissionError):approve(db,901,forged,True)
+    offer(db,903,shared,False)
+    assert not probe_endpoint_allowed(db,901,902,'192.0.2.11',8080)
+    assert {r['id'] for r in available_relay_nodes(db,901,user_id=902)}=={platform}
+    assert {r['id'] for r in available_probe_nodes(db,901,902)}=={platform,own}

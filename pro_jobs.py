@@ -102,9 +102,11 @@ def _record(uid,cid,region,data,pro=None,expected_revision=None):
     if not isinstance(data,dict) or data.get('status') not in ('OK','Fail'):
         return None
     ok=data['status']=='OK'
-    try:ping=float(data.get('ping') or 0) if ok else None
+    if not ok and (data.get('error_code') or data.get('error')):
+        return None  # An explicit measurement/Agent error is inconclusive.
+    try:ping=float(data.get('ping')) if ok else None
     except (ValueError,TypeError):ping=None
-    try:jitter=float(data.get('jitter') or 0) if ok else None
+    try:jitter=float(data.get('jitter')) if ok else None
     except (ValueError,TypeError):jitter=None
     if ok and (ping is None or jitter is None or not math.isfinite(ping) or not math.isfinite(jitter) or ping<=0 or jitter<0):
         return None

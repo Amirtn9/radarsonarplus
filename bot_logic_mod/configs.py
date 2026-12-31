@@ -120,10 +120,6 @@ async def process_sub_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.edit_text("❌ سرور مانیتورینگ فعال نیست.")
         return ConversationHandler.END
 
-    ip, port, user = monitor['ip'], monitor['port'], monitor['username']
-    password = sec.decrypt(monitor['password'])
-
-    loop = asyncio.get_running_loop()
     # افزایش تایم‌اوت به 30 ثانیه برای ساب‌های سنگین
     ok, output = await ServerMonitor.agent_request(monitor,link,timeout=45,uid=uid)
 
@@ -147,6 +143,9 @@ async def process_sub_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         if data.get('type') == 'sub':
             configs = data.get('configs', [])
+            if not isinstance(configs,list) or any(not isinstance(c,dict) or not isinstance(c.get('link'),str) or not c['link'].startswith(('vmess://','vless://','trojan://','ss://','{')) for c in configs):
+                await msg.edit_text('❌ پاسخ اشتراک معتبر نیست؛ چیزی ذخیره نشد.')
+                return ConversationHandler.END
             count = len(configs)
 
             if count == 0:
@@ -177,7 +176,7 @@ async def process_sub_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     real_name = urllib.parse.unquote(real_name).replace('+', ' ').strip()
 
                     cur.execute(
-                        "INSERT INTO tunnel_configs (owner_id, type, link, name, added_at, quality_score) VALUES (%s,'sub_item', %s,%s,%s,10)",
+                        "INSERT INTO tunnel_configs (owner_id, type, link, name, added_at, quality_score) VALUES (%s,'sub_item', %s,%s,%s,0)",
                         (uid, conf_link, real_name, now)
                     )
                 conn.commit()

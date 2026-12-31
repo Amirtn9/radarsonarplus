@@ -5,6 +5,7 @@ import threading
 import os
 import logging
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 
@@ -154,7 +155,14 @@ class Database:
             if self.pool is None:
                 raise psycopg2.OperationalError(self._pool_error or "Database pool is not initialized")
             connection_pool = self.pool
-            conn = connection_pool.getconn()
+            try:
+                conn = connection_pool.getconn()
+            except psycopg2.OperationalError:
+                # Retry checkout once, before any cursor/query/transaction
+                # is handed to the caller. Never replay a query or commit.
+                logger.warning("PostgreSQL connection checkout failed; retrying once")
+                time.sleep(0.25)
+                conn = connection_pool.getconn()
             cur = conn.cursor(cursor_factory=RealDictCursor)
             from workspace_service import ACTOR_ID
             actor = ACTOR_ID.get()

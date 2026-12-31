@@ -101,7 +101,7 @@ def test_rule_for_another_event_does_not_affect_this_event():
 @pytest.mark.parametrize(('event', 'expected'), [
     ('server_down', 'server_down'), ('config_down', 'config_down'), ('config_recovery', 'config_recovery'),
     ('recovery', 'server_recovery'), ('config_score', 'configs'), ('service_failure', 'monitoring'),
-    ('config_report', 'report'), ('server_report', 'report'), ('digest', 'report'), ('other', 'servers'),
+    ('config_report', 'config_report'), ('server_report', 'report'), ('digest', 'report'), ('other', 'servers'),
 ])
 def test_outbox_event_usage_routing(event, expected):
     source = (ROOT / 'service_jobs.py').read_text()
@@ -270,3 +270,17 @@ def test_quiet_server_notification_is_retained_not_lost(database):
     database.execute("UPDATE pro_notification_outbox SET next_attempt_at=NOW() WHERE owner_id=901")
     asyncio.run(flush_notifications(SimpleNamespace(bot=SimpleNamespace(send_message=send_message)), pro))
     assert len(sent) == 1 and sent[0]['chat_id'] == 901
+
+
+@pytest.mark.parametrize(('usage','expected_topic'),[('config_report',11),('config_down',12),('config_recovery',12),('server_report',13)])
+def test_explicit_config_group_topics_are_honored_without_stealing_server_reports(usage,expected_topic):
+    from notifications import send_notification
+    rows=[dict(chat_id=-9001,topic_id=11,usage_type='config_report'),
+          dict(chat_id=-9001,topic_id=12,usage_type='config_alert'),
+          dict(chat_id=-9001,topic_id=13,usage_type='report')]
+    sent=[]
+    async def send_message(**kwargs):sent.append(kwargs)
+    db=SimpleNamespace(get_user_channels=lambda owner: rows)
+    context=SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
+    assert asyncio.run(send_notification(context,901,'fixture',usage,db=db))
+    assert [m['message_thread_id'] for m in sent]==[expected_topic]

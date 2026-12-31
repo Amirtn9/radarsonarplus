@@ -239,7 +239,7 @@ def test_db_authoritative_sync_keeps_stable_ids_and_real_pruning(monkeypatch):
         def execute(self,sql,args=None):
             if 'UPDATE tunnel_configs SET name' in sql:
                 link=args[-1]
-                self.items[link]['status']='Unknown' if "last_status='Unknown'" in sql else args[2]
+                if 'last_status=' in sql:self.items[link]['status']=args[2]
             if 'DELETE FROM tunnel_configs' in sql:
                 for link in args[-1]:self.items.pop(link,None)
         def fetchone(self):return {'id':7}
@@ -260,6 +260,7 @@ def test_db_authoritative_sync_keeps_stable_ids_and_real_pruning(monkeypatch):
     assert result=={'kept':1,'added':1,'removed':1}
     assert db.items['vless://remain']['id']==101
     assert db.items['vless://remain']['ping']==36
+    assert db.items['vless://remain']['status']=='OK'
     assert 'vless://removed' not in db.items
     assert db.metrics==[(1,201,'default',False,None,None)]
     assert db.items['vless://new']['status']=='Fail'

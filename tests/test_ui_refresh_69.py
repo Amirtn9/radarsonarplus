@@ -9,7 +9,10 @@ def test_web_and_telegram_miniapp_share_one_shell_and_design_system():
     index = (ROOT / 'pro_web/index.html').read_text(encoding='utf8')
     app = (ROOT / 'pro_web/static/app.js').read_text(encoding='utf8')
     portal = (ROOT / 'pro_portal.py').read_text(encoding='utf8')
-    assert 'href="/static/premium.css"' in index
+    # The cache-busted URL must still load the shared stylesheet and match
+    # the current release, rather than expecting the obsolete bare URL.
+    version=(ROOT/'VERSION').read_text(encoding='utf8').strip()
+    assert f'href="/static/premium.css?v={version}"' in index
     assert "document.documentElement.dataset.client='telegram'" in app
     assert "document.documentElement.dataset.client='web'" in app
     assert "@app.get('/')" in portal and "BASE/'pro_web'/'index.html'" in portal

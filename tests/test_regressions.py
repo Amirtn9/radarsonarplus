@@ -63,7 +63,7 @@ def _load_isolated_tunnel(monkeypatch):
     fake_module('core', extract_safe_json=None, sec=types.SimpleNamespace(decrypt=lambda x:x), ServerMonitor=object)
     async def direct_call(fn,*args,**kwargs): return fn(*args,**kwargs)
     fake_module('runtime', run_sync=direct_call)
-    fake_module('settings', AGENT_PORT=8181)
+    fake_module('settings', AGENT_PORT=8181,SUPER_ADMIN_ID=999)
     spec = importlib.util.spec_from_file_location('sonar_isolated_test_tunnel', ROOT/'tunnel_logic.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

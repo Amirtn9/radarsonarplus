@@ -15,6 +15,8 @@ def healthy_node(server_id, owner_id, *, admin_only=False):
         'location_type': 'ir',
         'enabled': True,
         'approved_by': 999,
+        'offered_by': owner_id,
+        'tls_enrolled': True,'token_configured': True,
         'admin_only': admin_only,
         'route_priority': 10,
         'latency_ms': 40,
@@ -86,7 +88,7 @@ class Cursor:
     def fetchone(self):
         if 'SELECT strategy FROM monitor_fleet_policy' in self.sql:
             return {'strategy': 'balanced'}
-        if 'SELECT * FROM servers WHERE id=%s' in self.sql:
+        if 'SELECT s.* FROM monitor_fleet_nodes' in self.sql:
             return {'id': 5, 'owner_id': 999, 'ip': '192.0.2.5', 'ws_port': 25000}
         return None
 
@@ -104,8 +106,9 @@ def test_single_config_monitor_selector_accepts_approved_admin_agent():
         (sql, args) for sql, args in cursor.queries
         if 'FROM monitor_fleet_nodes f JOIN servers s' in sql
     )
-    assert 'OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)' in node_query
-    assert params == (7, 999, 7, 999)
+    assert 'f.approved_by=%s' in node_query and 'f.offered_by=s.owner_id' in node_query
+    assert 'a.agent_cert_pem' in node_query and 'a.agent_token' in node_query
+    assert params == (999,7,999)
 
 
 def test_scheduled_probe_uses_the_same_approved_platform_pool(monkeypatch):
@@ -128,3 +131,63 @@ def test_scheduled_probe_uses_the_same_approved_platform_pool(monkeypatch):
     asyncio.run(pro_jobs.multi_probe_job(None))
 
     assert seen == [(7, 10, 5)]
+
+
+def test_probe_and_relay_reject_wrong_approver_missing_offer_missing_tls_and_stale():
+    from datetime import timedelta
+    from ssh_relay import eligible_relay_nodes
+    base=healthy_node(1,999,admin_only=True)
+    base.update(port=22,relay_ready=True)
+    valid_shared=dict(healthy_node(2,8),relay_ready=True)
+    bad=[
+        dict(base,id=3,enabled=False),
+        dict(base,id=4,approved_by=123),
+        dict(valid_shared,id=5,offered_by=99),
+        dict(valid_shared,id=6,admin_only=True),
+        dict(base,id=7,tls_enrolled=False),
+        dict(base,id=8,token_configured=False),
+        dict(base,id=9,last_probe_at=datetime.now(timezone.utc)-timedelta(minutes=6)),
+        dict(base,id=10,last_probe_ok=None),
+    ]
+    db=WorkspaceDB([base,valid_shared,*bad])
+    assert {r['id'] for r in monitor_fleet.available_probe_nodes(db,999,7)}=={1,2}
+    assert {r['id'] for r in eligible_relay_nodes(db,999,user_id=7)}=={1,2}
+    assert {r['id'] for r in monitor_fleet.available_probe_nodes(db,999,999)}=={1,2}
+
+
+def test_no_legacy_fallback_when_approval_is_unavailable():
+    class Empty(Cursor):
+        def fetchall(self):return [dict(healthy_node(5,999,admin_only=True),enabled=False)]
+    c=Empty()
+    assert monitor_fleet.select_monitor_in_cursor(c,7,999) is None
+    assert not any('is_monitor_node=1' in sql for sql,_ in c.queries)
+
+
+def test_customer_reports_hide_name_and_ip_even_when_shared_name_contains_ip():
+    n=dict(healthy_node(1,999,admin_only=True),name='restricted fixture 192.0.2.1')
+    label=monitor_fleet.probe_node_display(7,n,999)
+    assert '192.0.2.1' not in label and 'restricted fixture' not in label
+    assert monitor_fleet.probe_node_display(999,n,999)==n['name']
+
+
+def test_manual_probe_discards_changed_revision(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import pro_handlers,pro_jobs
+    from tunnel_logic import tunnel_manager
+    from user_errors import UserError
+    monitor=healthy_node(5,999,admin_only=True)
+    db=SimpleNamespace(execute=lambda *a,**k:{'id':10,'link':'fixture','config_revision':7})
+    monkeypatch.setattr(pro_handlers,'store',SimpleNamespace(db=db,require=lambda *a,**k:None))
+    monkeypatch.setattr(pro_handlers,'owned_context',lambda *a:7)
+    monkeypatch.setattr(pro_handlers,'SUPER_ADMIN_ID',999)
+    monkeypatch.setattr(pro_handlers,'_LAST_ACTION',{})
+    monkeypatch.setattr(monitor_fleet,'available_probe_nodes',lambda *a:[monitor])
+    monkeypatch.setattr(tunnel_manager,'_test_via_ws',AsyncMock(return_value=(True,{'status':'OK','ping':20,'jitter':1})))
+    display=AsyncMock();monkeypatch.setattr(pro_handlers,'display',display)
+    def record(*args,expected_revision):
+        assert expected_revision==7
+        raise UserError('CONFIG_CHANGED_DURING_PROBE')
+    monkeypatch.setattr(pro_jobs,'_record',record)
+    asyncio.run(pro_handlers.probe(SimpleNamespace(effective_user=SimpleNamespace(id=7)),SimpleNamespace(args=['10'])))
+    assert 'نتیجه قدیمی ذخیره نشد' in display.call_args.args[1]

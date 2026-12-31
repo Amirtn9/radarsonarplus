@@ -6,10 +6,16 @@ administrator activation. No unrestricted cross-tenant server listing.
 """
 from __future__ import annotations
 import hashlib
+import logging
 import math
 import uuid
 from datetime import datetime, timezone
 from typing import Literal
+
+import psycopg2
+from psycopg2.pool import PoolError
+
+logger = logging.getLogger(__name__)
 
 POLICIES = ('latency', 'load', 'balanced')
 
@@ -63,88 +69,63 @@ def policy(db):
     return row['strategy'] if row and row['strategy'] in POLICIES else 'balanced'
 
 
-def available(db, admin_id, user_id=None):
-    """Iran test nodes: the administrator's approved nodes plus opted-in nodes."""
-    uid = int(user_id or admin_id)
-    owner = int(db.workspace_owner(uid))
-    query = '''SELECT s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type,
-               s.last_cpu,s.last_agent_status,s.last_checked_at,
-               f.enabled,f.approved_by,f.latency_ms,f.cpu_pct,f.last_probe_ok,f.last_probe_at,
-               f.error_code,(SELECT COUNT(*) FROM monitor_fleet_test_leases l WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight,f.completed_tests,f.successful_tests,f.consecutive_failures,f.admin_only,f.relay_ready
-            FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
-            WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id) AND s.location_type='ir'
-            ORDER BY s.id'''
-    if uid==int(admin_id):
-        rows=db.execute(query,fetch='all')
-    else:
-        query=query.replace(
-            'ORDER BY s.id',
-            '''AND (s.owner_id=%s
-                 OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
-                 OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))
-            ORDER BY s.id''')
-        rows=db.execute(query,(owner,int(admin_id)),fetch='all')
-    result = [dict(r) for r in rows]
-    if uid != int(admin_id):
-        # Administrator-owned nodes are platform infrastructure. Other owners'
-        # nodes remain private unless they explicitly offered them and the
-        # administrator approved the offer.
-        result = [r for r in result if int(r['owner_id']) == owner or
-                  (r['enabled'] and r['approved_by'] is not None and
-                   (not r.get('admin_only',False) or int(r['owner_id'])==int(admin_id)))]
-    return result
-
-
-
-
-
-def available_workspace_nodes(db, admin_id, user_id=None):
-    """UI pool view; admin infrastructure and explicitly shared Agents are public."""
-    uid=int(user_id or admin_id)
-    owner=int(db.workspace_owner(uid))
-    query='''SELECT s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type,
-        s.last_cpu,s.last_agent_status,s.last_checked_at,f.enabled,f.approved_by,
+# Common inventory/selection fields. Consent, ownership and endpoint identity
+# are evaluated in the same query; never infer opt-in from admin_only alone.
+_POOL_COLUMNS="""s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type,
+        s.last_cpu,s.last_agent_status,s.last_checked_at,f.enabled,f.approved_by,f.offered_by,
         f.latency_ms,f.cpu_pct,f.last_probe_ok,f.last_probe_at,f.error_code,
         (SELECT COUNT(*) FROM monitor_fleet_test_leases l WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight,
         f.completed_tests,f.successful_tests,f.consecutive_failures,f.admin_only,f.relay_ready,f.route_priority,
         COALESCE(a.agent_cert_pem,'')<>'' AS tls_enrolled,
-        COALESCE(a.agent_token,'')<>'' AS token_configured
-      FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
+        COALESCE(a.agent_token,'')<>'' AS token_configured"""
+_POOL_FROM=""" FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
       LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
       WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
-        AND s.location_type IN ('ir','ext')
-      ORDER BY f.route_priority,s.id'''
-    if uid==int(admin_id):
-        rows=db.execute(query,fetch='all')
-    else:
-        query=query.replace(
-            'ORDER BY f.route_priority,s.id',
-            '''AND (s.owner_id=%s
-                 OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
-                 OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))
-        ORDER BY f.route_priority,s.id''')
-        rows=db.execute(query,(owner,int(admin_id)),fetch='all')
-    result=[dict(r) for r in (rows or [])]
-    if uid!=int(admin_id):
-        result=[r for r in result if int(r['owner_id'])==owner or
-                (r.get('enabled') and r.get('approved_by') is not None and
-                 (not r.get('admin_only',False) or int(r['owner_id'])==int(admin_id)))]
-    return result
+      AND s.location_type IN ('ir','ext')"""
+# A main-admin approval is mandatory; someone else's row must still carry
+# the current owner's explicit offer, even when the caller is the admin.
+_SHARED_CONDITION="""f.enabled=TRUE AND f.approved_by=%s
+      AND (s.owner_id=%s OR (f.offered_by=s.owner_id AND f.admin_only=FALSE))"""
+_PROBE_CONDITION="""f.enabled=TRUE AND f.approved_by=%s
+      AND (s.owner_id=%s OR s.owner_id=%s OR (f.offered_by=s.owner_id AND f.admin_only=FALSE))"""
+_RUNNABLE_CONDITION=""" AND a.agent_cert_pem<>'' AND a.agent_token<>''
+      AND f.last_probe_ok=TRUE AND f.last_probe_at>NOW()-INTERVAL '5 minutes'"""
 
+def _is_authorized(row, admin_id, owner=None):
+    return bool(admin_id and row.get('enabled') is True and row.get('approved_by')==int(admin_id)
+                and (row.get('owner_id')==int(admin_id) or (owner is not None and row.get('owner_id')==owner) or
+                     (row.get('offered_by')==row.get('owner_id') and row.get('admin_only') is False
+                      and row.get('owner_id') is not None)))
+
+def _is_runnable(row, admin_id, strategy, owner=None):
+    return (_is_authorized(row,admin_id,owner) and row.get('tls_enrolled') is True
+            and row.get('token_configured') is True and score(row,strategy)!=math.inf)
+
+def available_workspace_nodes(db, admin_id, user_id=None):
+    """Own and admin inventory may show pending rows; other tenants only approved offers."""
+    uid=int(user_id if user_id is not None else admin_id)
+    owner=int(db.workspace_owner(uid))
+    query='SELECT '+_POOL_COLUMNS+_POOL_FROM
+    if uid==int(admin_id):
+        rows=db.execute(query+' ORDER BY f.route_priority,s.id',fetch='all')
+    else:
+        rows=db.execute(query+' AND (s.owner_id=%s OR ('+_SHARED_CONDITION+')) ORDER BY f.route_priority,s.id',
+                        (owner,int(admin_id),int(admin_id)),fetch='all')
+    return [dict(r) for r in (rows or []) if uid==int(admin_id) or r['owner_id']==owner or _is_authorized(r,admin_id)]
+
+def available(db, admin_id, user_id=None):
+    """Iran-only inventory; callers selecting a probe must use runnable selectors."""
+    return [r for r in available_workspace_nodes(db,admin_id,user_id) if r.get('location_type')=='ir']
 
 def available_probe_nodes(db, admin_id, user_id=None):
-    """Return approved, recently healthy probe Agents visible to this workspace."""
+    """Only consent-bound, TLS-enrolled and freshly healthy nodes are runnable."""
+    if not admin_id:return []
     strategy=policy(db)
-    rows=available_workspace_nodes(db,admin_id,user_id)
-    return sorted(
-        (row for row in rows
-         if row.get('enabled') and row.get('approved_by') is not None
-         and score(row,strategy)!=math.inf),
-        key=lambda row:(
-            int(row['route_priority'] if row.get('route_priority') is not None else 100),
-            score(row,strategy),int(row['id'])),
-    )
-
+    owner=int(db.workspace_owner(int(user_id if user_id is not None else admin_id)))
+    return sorted((r for r in available_workspace_nodes(db,admin_id,user_id)
+                   if _is_runnable(r,admin_id,strategy,owner)),
+        key=lambda r:(int(r['route_priority'] if r.get('route_priority') is not None else 100),
+                      score(r,strategy),int(r['id'])))
 
 def probe_node_label(user_id, node, admin_id):
     owner=int(node.get('owner_id') or user_id)
@@ -154,6 +135,20 @@ def probe_node_label(user_id, node, admin_id):
         label=node.get('name') or node['id']
     return f"{node.get('location_type') or 'unknown'}:{label}:{node['id']}"[:80]
 
+def probe_node_display(user_id,node,admin_id):
+    """Customer-facing name only; no fallback to infrastructure IP."""
+    if int(user_id)==int(admin_id) or node.get('owner_id')==int(user_id):
+        return str(node.get('name') or 'Agent')[:100]
+    return 'Agent مشترک تأییدشده'
+
+def probe_endpoint_allowed(db,admin_id,uid,ip,port):
+    """Revalidate immediately before sending customer configuration data."""
+    if not admin_id:return False
+    owner=int(db.workspace_owner(int(uid)))
+    row=db.execute('SELECT s.id'+_POOL_FROM+' AND '+_PROBE_CONDITION+_RUNNABLE_CONDITION+
+                   ' AND s.ip=%s AND s.ws_port=%s LIMIT 1',
+                   (int(admin_id),owner,int(admin_id),str(ip),int(port)),fetch='one')
+    return bool(row)
 
 def relay_candidates(db, admin_id):
     """All admin-approved, TLS-enrolled Agent nodes in either region for health probes."""
@@ -161,7 +156,7 @@ def relay_candidates(db, admin_id):
         return []
     try:
         rows=db.execute('''SELECT s.id,s.name,s.ip,s.port,s.ws_port,s.owner_id,s.location_type,
-              f.enabled,f.approved_by,f.admin_only,f.relay_ready,f.route_priority,
+              f.enabled,f.approved_by,f.offered_by,f.admin_only,f.relay_ready,f.route_priority,
               f.latency_ms,f.cpu_pct,f.last_probe_ok,f.last_probe_at,f.error_code,
               f.completed_tests,f.successful_tests,f.consecutive_failures,
               (SELECT COUNT(*) FROM monitor_fleet_test_leases l
@@ -169,12 +164,12 @@ def relay_candidates(db, admin_id):
             FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
             JOIN monitor_fleet_nodes f ON f.server_id=s.id
             WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id) AND s.location_type IN ('ir','ext')
-              AND f.enabled=TRUE AND f.approved_by IS NOT NULL
+              AND f.enabled=TRUE AND f.approved_by=%s
               AND a.agent_cert_pem<>'' AND a.agent_token<>''
               AND (s.owner_id=%s OR (f.admin_only=FALSE AND EXISTS(
                     SELECT 1 FROM monitor_fleet_nodes offered WHERE offered.server_id=s.id
                       AND offered.offered_by=s.owner_id AND offered.admin_only=FALSE)))
-            ORDER BY f.route_priority,s.id''',(int(admin_id),),fetch='all')
+            ORDER BY f.route_priority,s.id''',(int(admin_id),int(admin_id)),fetch='all')
         return [dict(row) for row in (rows or [])]
     except Exception:
         return []
@@ -191,7 +186,7 @@ def available_relay_nodes(db, admin_id, *, user_id=None, exclude_ip=None):
     try:
         strategy = policy(db)
         rows = db.execute('''SELECT s.id,s.name,s.ip,s.port,s.ws_port,s.owner_id,s.location_type,
-              f.enabled,f.approved_by,f.admin_only,f.relay_ready,f.route_priority,
+              f.enabled,f.approved_by,f.offered_by,f.admin_only,f.relay_ready,f.route_priority,
               f.latency_ms,f.cpu_pct,f.last_probe_ok,f.last_probe_at,f.error_code,
               f.completed_tests,f.successful_tests,f.consecutive_failures,
               (SELECT COUNT(*) FROM monitor_fleet_test_leases l
@@ -201,28 +196,22 @@ def available_relay_nodes(db, admin_id, *, user_id=None, exclude_ip=None):
             JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
             JOIN monitor_fleet_nodes f ON f.server_id=s.id
             WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id) AND s.location_type IN ('ir','ext')
-              AND f.enabled=TRUE AND f.approved_by IS NOT NULL AND f.relay_ready=TRUE
+              AND f.enabled=TRUE AND f.approved_by=%s AND f.relay_ready=TRUE
               AND a.agent_cert_pem<>'' AND a.agent_token<>''
               AND (s.owner_id=%s OR (f.admin_only=FALSE AND EXISTS(
                     SELECT 1 FROM monitor_fleet_nodes offered WHERE offered.server_id=s.id
                       AND offered.offered_by=s.owner_id AND offered.admin_only=FALSE)))
               AND (f.relay_failure_until IS NULL OR f.relay_failure_until<=NOW())
               AND f.last_probe_ok=TRUE AND f.last_probe_at>NOW()-INTERVAL '5 minutes'
-            ORDER BY f.route_priority,s.id''', (int(admin_id),), fetch='all')
+            ORDER BY f.route_priority,s.id''', (int(admin_id),int(admin_id)), fetch='all')
     except Exception:
         return []
     items=[]
-    effective_user=int(user_id if user_id is not None else admin_id)
     for row in rows or []:
         item=dict(row)
         if exclude_ip and str(item.get('ip'))==str(exclude_ip):
             continue
-        # Administrator-owned Agents are shared platform infrastructure;
-        # another owner's admin-only Agent remains private.
-        if (effective_user!=int(admin_id) and item.get('admin_only')
-                and int(item['owner_id'])!=int(admin_id)):
-            continue
-        if score(item,strategy)==math.inf:
+        if not _is_runnable(item,admin_id,strategy) or item.get('relay_ready') is not True:
             continue
         items.append(item)
     # Priority is operator-controlled and stable; score balances nodes at the same priority.
@@ -300,7 +289,7 @@ def _approve_in_cursor(cur, admin_id, server_id, enabled):
         cur.execute('SELECT 1 FROM monitor_fleet_nodes WHERE server_id=%s AND offered_by=%s AND admin_only=FALSE FOR UPDATE',(int(server_id),owner))
         if not cur.fetchone():
             raise PermissionError('Server owner must explicitly offer this Agent before administrator approval')
-    # Admin-owned nodes stay private; user-owned nodes are shared only after explicit owner opt-in.
+    # Admin-owned approved nodes are platform infrastructure; other owners require opt-in.
     admin_only=(owner==admin_id)
     cur.execute('''INSERT INTO monitor_fleet_nodes(server_id,offered_by,enabled,approved_by,admin_only)
           VALUES(%s,%s,TRUE,%s,%s) ON CONFLICT (server_id) DO UPDATE SET
@@ -355,11 +344,12 @@ def valid_agent_stats(result):
 
 def score(item,strategy):
     """Lower is better; missing metrics are penalised, never turned into zero."""
-    if item.get('last_probe_ok') is False: return math.inf
+    if item.get('last_probe_ok') is not True: return math.inf
     if item.get('last_probe_at') is None: return math.inf
     last=item['last_probe_at']
     if last.tzinfo is None: last=last.replace(tzinfo=timezone.utc)
-    if (datetime.now(timezone.utc)-last).total_seconds()>300: return math.inf
+    age=(datetime.now(timezone.utc)-last).total_seconds()
+    if not 0<=age<=300: return math.inf
     ping = item.get('latency_ms')
     cpu = item.get('cpu_pct')
     try: ping=float(ping) if ping is not None and 0<=float(ping)<60000 else None
@@ -388,103 +378,46 @@ def choose(rows,strategy='balanced',nonce=0):
     return min(eligible,key=lambda r:(score(r,strategy), hashlib.blake2s(f'{r["id"]}:{nonce}'.encode(),digest_size=4).digest()))
 
 
-def select_monitor_row(db,uid,admin_id):
-    """Select an opted-in healthy node, or preserve legacy single Iran node."""
-    try:
-        candidate=choose(available(db,admin_id,uid),policy(db),int(uid))
-        if candidate:
-            row=db.execute('SELECT * FROM servers WHERE id=%s AND is_active=1',(int(candidate['id']),),fetch='one')
-            if row:return row
-    except Exception:
-        # New fleet feature must not break the existing single-node fallback.
-        import logging
-        logging.getLogger(__name__).exception('Multi-agent selection failed; legacy fallback')
-    owner=int(db.workspace_owner(uid))
-    return db.execute('''SELECT * FROM servers WHERE is_monitor_node=1 AND is_active=1
-       AND owner_id IN (%s,%s) ORDER BY (owner_id=%s) DESC,id LIMIT 1''',
-       (owner,int(admin_id),owner),fetch='one')
-
-
-def select_monitor_in_cursor(cur,uid,admin_id):
-    """Reuse one DB connection inside legacy Telegram handlers."""
-    try:
-        cur.execute('SELECT owner_id FROM sonar_workspaces WHERE member_id=%s',(int(uid),))
-        owner_row=cur.fetchone()
-        owner=int(owner_row['owner_id']) if owner_row else int(uid)
-        cur.execute('SELECT strategy FROM monitor_fleet_policy WHERE id=1')
-        strategy_row=cur.fetchone()
-        strategy=strategy_row['strategy'] if strategy_row and strategy_row['strategy'] in POLICIES else 'balanced'
-        cur.execute('''SELECT s.id,s.owner_id,f.enabled,f.approved_by,f.last_probe_ok,
-          f.last_probe_at,f.cpu_pct,f.latency_ms,f.admin_only,
-          (SELECT COUNT(*) FROM monitor_fleet_test_leases l WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight,f.completed_tests,f.successful_tests
-          FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
-          WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
-          AND s.location_type='ir'
-          AND (s.owner_id=%s
-               OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
-               OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only)
-               OR %s=%s)''',
-          (owner,int(admin_id),int(uid),int(admin_id)))
-        node=choose(cur.fetchall(),strategy,int(uid))
-        if node:
-            cur.execute('SELECT * FROM servers WHERE id=%s AND is_active=1',(int(node['id']),))
-            found=cur.fetchone()
-            if found:return found
-    except Exception:
-        import logging
-        logging.getLogger(__name__).exception('Fleet query failed; using legacy node')
-    cur.execute('''SELECT * FROM servers WHERE is_monitor_node=1 AND is_active=1
-           AND owner_id IN (%s,%s) ORDER BY (owner_id=%s) DESC,id LIMIT 1''',
-           (owner if 'owner' in locals() else int(uid),int(admin_id),owner if 'owner' in locals() else int(uid)))
+def _select_in_cursor(cur,uid,admin_id,*,lock=False):
+    if not admin_id:return None
+    cur.execute('SELECT owner_id FROM sonar_workspaces WHERE member_id=%s',(int(uid),))
+    workspace=cur.fetchone()
+    owner=int(workspace['owner_id']) if workspace else int(uid)
+    cur.execute('SELECT strategy FROM monitor_fleet_policy WHERE id=1')
+    strategy_row=cur.fetchone()
+    strategy=(strategy_row or {}).get('strategy','balanced')
+    if strategy not in POLICIES:strategy='balanced'
+    cur.execute('SELECT '+_POOL_COLUMNS+_POOL_FROM+" AND s.location_type='ir' AND "+_PROBE_CONDITION+
+                _RUNNABLE_CONDITION,(int(admin_id),owner,int(admin_id)))
+    candidate=choose([r for r in cur.fetchall() if _is_runnable(r,admin_id,strategy,owner)],strategy,int(uid))
+    if not candidate:return None
+    # Recheck the selected row, consent and enrollment before returning it.
+    cur.execute('SELECT s.*'+_POOL_FROM+" AND s.location_type='ir' AND "+_PROBE_CONDITION+
+                 _RUNNABLE_CONDITION+' AND s.id=%s'+(' FOR UPDATE OF f' if lock else ''),
+                (int(admin_id),owner,int(admin_id),int(candidate['id'])))
     return cur.fetchone()
 
+def select_monitor_row(db,uid,admin_id):
+    """Do not bypass revoked/unhealthy approvals via the legacy monitor flag."""
+    with db.get_connection() as (conn,cur):
+        return select_monitor_in_cursor(cur,uid,admin_id)
+
+def select_monitor_in_cursor(cur,uid,admin_id):
+    return _select_in_cursor(cur,uid,admin_id)
 
 def claim_test_node(db,uid,admin_id):
-    # Serialize pool assignments briefly to account for concurrent queue
-    # updates. A crashed worker's lease expires without manual intervention.
+    """Serialize claims so concurrent probes use current consent and capacity."""
     lease_id=uuid.uuid4().hex
-    owner=int(db.workspace_owner(int(uid)))
     with db.get_connection() as (conn,cur):
         cur.execute('SELECT pg_advisory_xact_lock(%s)',(78234181950,))
-        cur.execute('SELECT strategy FROM monitor_fleet_policy WHERE id=1')
-        policy_row=cur.fetchone()
-        strategy=(policy_row or {}).get('strategy','balanced')
-        if strategy not in POLICIES:strategy='balanced'
-        cur.execute('''SELECT s.id,s.owner_id,f.enabled,f.approved_by,f.last_probe_ok,
-          f.last_probe_at,f.cpu_pct,f.latency_ms,f.completed_tests,f.successful_tests,f.admin_only,
-          (SELECT COUNT(*) FROM monitor_fleet_test_leases l
-           WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight
-          FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
-          WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
-          AND s.location_type='ir'
-          AND (s.owner_id=%s
-               OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
-               OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only)
-               OR %s=%s)''',
-          (owner,int(admin_id),int(uid),int(admin_id)))
-        candidate=choose(cur.fetchall(),strategy,int(uid))
-        if not candidate:
-            conn.rollback();return None
-        cur.execute('''SELECT server_id FROM monitor_fleet_nodes
-          WHERE server_id=%s AND enabled=TRUE AND approved_by IS NOT NULL
-          AND last_probe_ok=TRUE AND last_probe_at>NOW()-INTERVAL '5 minutes'
-          FOR UPDATE''',(int(candidate['id']),))
-        if not cur.fetchone():
-            conn.rollback();return None
-        cur.execute('''SELECT * FROM servers WHERE id=%s AND is_active=1
-           AND location_type='ir' ''',(int(candidate['id']),))
-        server=cur.fetchone()
+        server=_select_in_cursor(cur,uid,admin_id,lock=True)
         if not server:
             conn.rollback();return None
-        cur.execute('''INSERT INTO monitor_fleet_test_leases
-           (lease_id,server_id,expires_at)
-           VALUES (%s,%s,NOW()+INTERVAL '5 minutes')''',
-           (lease_id,int(candidate['id'])))
+        cur.execute("""INSERT INTO monitor_fleet_test_leases
+           (lease_id,server_id,expires_at) VALUES (%s,%s,NOW()+INTERVAL '5 minutes')""",
+           (lease_id,int(server['id'])))
         conn.commit()
-        result=dict(server)
-        result['lease_id']=lease_id
-        return result
-
+        return {**dict(server),'lease_id':lease_id}
 
 def finish_test_node(db,server_id,ok,lease_id):
     # Count completions once only, by deleting the exact lease ID.
@@ -513,34 +446,49 @@ async def fleet_heartbeat_job(context):
     from settings import SUPER_ADMIN_ID
     if not SUPER_ADMIN_ID:return
     db=Database()
-    rows=await asyncio.to_thread(relay_candidates,db,SUPER_ADMIN_ID)
-    items=[r for r in rows if r['enabled'] and r['approved_by'] is not None]
-    # Rotate batches: operators with >60 pooled agents are never starved.
-    cursor_row=await asyncio.to_thread(db.execute,'SELECT last_server_id FROM monitor_fleet_policy WHERE id=1',None,'one')
-    cursor=int(cursor_row['last_server_id'] or 0) if cursor_row else 0
-    after=[r for r in items if int(r['id'])>cursor]
-    before=[r for r in items if int(r['id'])<=cursor]
-    batch=(after+before)[:60]
-    if batch:
-        await asyncio.to_thread(db.execute,'UPDATE monitor_fleet_policy SET last_server_id=%s WHERE id=1',(int(batch[-1]['id']),))
+    try:
+        rows=await asyncio.to_thread(relay_candidates,db,SUPER_ADMIN_ID)
+        items=[r for r in rows if r['enabled'] and r['approved_by'] is not None]
+        # Rotate batches: operators with >60 pooled agents are never starved.
+        cursor_row=await asyncio.to_thread(db.execute,'SELECT last_server_id FROM monitor_fleet_policy WHERE id=1',None,'one')
+        cursor=int(cursor_row['last_server_id'] or 0) if cursor_row else 0
+        after=[r for r in items if int(r['id'])>cursor]
+        before=[r for r in items if int(r['id'])<=cursor]
+        batch=(after+before)[:60]
+        if batch:
+            await asyncio.to_thread(db.execute,'UPDATE monitor_fleet_policy SET last_server_id=%s WHERE id=1',(int(batch[-1]['id']),))
+    except (psycopg2.OperationalError, PoolError):
+        logger.warning('Fleet heartbeat deferred: database unavailable')
+        return
     semaphore=asyncio.Semaphore(3)
     async def one(r):
         async with semaphore:
             start=asyncio.get_running_loop().time()
             try:
                 result=await asyncio.wait_for(ServerMonitor.ws_send_command(r['ip'],int(r['ws_port']),None,{'action':'get_stats'},timeout=6),timeout=10)
-                ok=valid_agent_stats(result)
-                if ok:
-                    elapsed=(asyncio.get_running_loop().time()-start)*1000
-                    await asyncio.to_thread(record_probe,db,r['id'],True,round(elapsed,1),result.get('cpu'),None,
-                                            (result.get('capabilities') or {}).get('ssh_relay') is True)
-                    from agent_traffic import record_sample
-                    try:await asyncio.to_thread(record_sample,db,r['id'],result)
-                    except Exception:
-                        import logging
-                        logging.getLogger(__name__).exception('Agent metering sample failed; server=%s',r['id'])
-                else:await asyncio.to_thread(record_probe,db,r['id'],False,None,None,'WSS_VERIFICATION_FAILED')
-            except Exception:await asyncio.to_thread(record_probe,db,r['id'],False,None,None,'WSS_TIMEOUT')
+            except asyncio.TimeoutError:
+                result={'error':'timeout'}
+            except OSError:
+                result={'error':'transport_failed'}
+            if isinstance(result,dict) and result.get('error_code')=='AGENT_TRANSPORT_LOOKUP_UNAVAILABLE':
+                # No Agent observation was possible. Let prior health age out.
+                return
+            ok=valid_agent_stats(result)
+            elapsed=round((asyncio.get_running_loop().time()-start)*1000,1) if ok else None
+            error_code=None if ok else ('WSS_TIMEOUT' if isinstance(result,dict) and result.get('error')=='timeout' else 'WSS_VERIFICATION_FAILED')
+            try:
+                await asyncio.to_thread(record_probe,db,r['id'],ok,elapsed,result.get('cpu') if ok else None,error_code,
+                                        (result.get('capabilities') or {}).get('ssh_relay') is True if ok else None)
+            except (psycopg2.OperationalError, PoolError):
+                # Persistence failed, not the probe. Do not write a second,
+                # false observation or let a single node abort the batch.
+                logger.warning('Fleet heartbeat observation not saved: database unavailable')
+                return
+            if ok:
+                from agent_traffic import record_sample
+                try:await asyncio.to_thread(record_sample,db,r['id'],result)
+                except Exception:
+                    logger.warning('Agent metering sample failed',exc_info=False)
     await asyncio.gather(*(one(r) for r in batch))
 
 
@@ -614,7 +562,13 @@ async def fleet_install_job(context):
     from settings import SUPER_ADMIN_ID
     if not SUPER_ADMIN_ID:return
     db=Database()
-    task=await asyncio.to_thread(claim_install,db,SUPER_ADMIN_ID)
+    try:
+        task=await asyncio.to_thread(claim_install,db,SUPER_ADMIN_ID)
+    except (psycopg2.OperationalError, PoolError):
+        # Do not replay a possibly committed claim or begin installation.
+        # The next scheduled tick will pick up queued or stale work safely.
+        logger.warning('Fleet install claim deferred: database unavailable')
+        return
     if not task:return
     job_id=task['id']
     try:

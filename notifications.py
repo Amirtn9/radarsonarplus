@@ -43,16 +43,23 @@ async def send_notification(context, owner, text, usage, *, parse_mode=None, db=
         from database import Database
         db = Database()
     channels = await run_sync(db.get_user_channels, int(owner))
-    # Both report schedulers share the user's single «گزارش‌ها» destination.
-    usage = 'report' if usage in ('config_report','server_report') else usage
-    category={'down':'alerts','resource':'servers','expiry':'servers','config_report':'configs','server_report':'servers','service':'monitoring'}.get(usage,usage)
+    # Keep the existing generic «گزارش‌ها» route as the fallback, while
+    # honoring an explicitly configured config_report forum topic.
+    active = [row for row in channels if row.get('enabled', True)]
+    def has_category(row, category):
+        return category in (row.get('categories') or [row.get('usage_type')])
+    if usage=='config_report':
+        usage='config_report' if any(has_category(row,'config_report') for row in active) else 'report'
+    elif usage=='server_report':
+        usage='report'
+    category={'down':'alerts','resource':'servers','expiry':'servers','service':'monitoring'}.get(usage,usage)
     categories = {'all', usage, category}
     if usage in ('server_down', 'server_recovery'):
         categories.update(('servers', 'alerts', 'down'))
     elif usage in ('config_down', 'config_recovery'):
-        categories.update(('configs', 'alerts'))
-    selected = [row for row in channels if row.get('enabled', True)
-                and categories.intersection(row.get('categories') or [row.get('usage_type')])]
+        categories.update(('configs', 'alerts', 'config_alert'))
+    selected = [row for row in active
+                if categories.intersection(row.get('categories') or [row.get('usage_type')])]
     targets = {(int(row['chat_id']), int(row.get('topic_id') or 0)) for row in selected}
     if not targets:
         targets = {(int(owner), 0)}

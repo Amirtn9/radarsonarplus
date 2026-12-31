@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 
 from monitor_fleet import (offer, approve_many, policy, set_policy, record_probe, choose,
-                           queue_installs, valid_agent_stats, available_relay_nodes, available_workspace_nodes)
+                           queue_installs, valid_agent_stats, available_relay_nodes, available_workspace_nodes, available_probe_nodes)
 
 class PoolOffer(BaseModel):
     server_id:int=Field(gt=0)
@@ -223,7 +223,7 @@ def make_router(store,actor,guarded,admin_id):
             for row in rows:
                 # Do not leak another tenant's IP even if offered without approval.
                 if int(uid)!=int(admin_id) and int(row['owner_id']) != owner:
-                    row['ip']='shared agent';row['name']='نود عمومی تأییدشده'
+                    row['ip']='shared agent';row['name']='نود عمومی تأییدشده';row['ws_port']=None
             return [{'id':x['id'],'name':x['name'],'ip':x['ip'],'owner_id':x['owner_id'] if uid==admin_id else None,
                  'location_type':x.get('location_type','ir'),'port':x['ws_port'],
                  'owned_by_workspace':int(x['owner_id'])==owner,
@@ -271,7 +271,7 @@ def make_router(store,actor,guarded,admin_id):
     async def choice(uid:int=Depends(actor)):
         # Private diagnostics: only nodes owned by administrator or this workspace.
         rows=(await guarded(available_relay_nodes,store.db,admin_id) if int(uid)==int(admin_id)
-              else await guarded(available_workspace_nodes,store.db,admin_id,uid))
+              else await guarded(available_probe_nodes,store.db,admin_id,uid))
         node=choose(rows,await guarded(policy,store.db),uid)
         return {'selected_id':node['id'] if node else None,
                 'reason':'healthy approved node' if node else 'No fresh, verified agent telemetry (last 5 min)'}
@@ -358,6 +358,9 @@ def make_router(store,actor,guarded,admin_id):
             started=time.monotonic()
             try:
                 outcome=await asyncio.wait_for(ServerMonitor.ws_send_command(target['ip'],stored,None,{'action':'get_stats'},timeout=7),timeout=11)
+                if isinstance(outcome,dict) and outcome.get('error_code')=='AGENT_TRANSPORT_LOOKUP_UNAVAILABLE':
+                    enrolled['wss']='unavailable'
+                    return {'server_id':data.server_id,'ports':answers,'note':'Agent transport lookup unavailable; health was not updated.'}
                 ok=valid_agent_stats(outcome)
                 enrolled['wss']='verified' if ok else 'failed'
                 if ok:

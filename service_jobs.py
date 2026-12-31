@@ -82,11 +82,10 @@ async def flush_notifications(context, pro=None):
                 usage = event
             elif event == 'recovery':
                 usage = 'server_recovery'
-            elif event in ('config_report', 'server_report', 'digest'):
-                # Reports and the daily digest share the user's single
-                # «گزارش‌ها» destination; send_notification maps it to 'report'.
-                # (Previously config_report fell into the config_* branch and
-                # was routed to 'configs' channels instead.)
+            elif event == 'config_report':
+                # Dedicated config forum topic if configured; generic report fallback.
+                usage = 'config_report'
+            elif event in ('server_report', 'digest'):
                 usage = 'report'
             elif event.startswith('config_'):
                 usage = 'configs'

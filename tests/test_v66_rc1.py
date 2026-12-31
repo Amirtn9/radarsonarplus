@@ -36,12 +36,12 @@ class FakeCursor:
     def fetchone(self):
         if 'SELECT strategy FROM monitor_fleet_policy' in self.last:return {'strategy':'balanced'}
         if 'SELECT server_id FROM monitor_fleet_nodes' in self.last:return {'server_id':5}
-        if 'SELECT * FROM servers' in self.last:return {'id':5,'ip':'203.0.113.5','ws_port':25000}
+        if 'SELECT s.* FROM monitor_fleet_nodes' in self.last:return {'id':5,'ip':'203.0.113.5','ws_port':25000}
         if 'DELETE FROM monitor_fleet_test_leases' in self.last:
             if self.deleted:return None
             self.deleted=True;return {'server_id':5}
         return None
-    def fetchall(self):return [fresh(5)]
+    def fetchall(self):return [dict(fresh(5), owner_id=999,offered_by=999,approved_by=999,admin_only=True,tls_enrolled=True,token_configured=True)]
 
 class FakeConnection:
     def __init__(self):self.cur=FakeCursor();self.committed=0;self.rolled_back=0

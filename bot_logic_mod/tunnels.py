@@ -6,7 +6,7 @@ Section: tunnels
 from bot_logic_mod.base import *  # noqa
 from datetime import timezone
 from runtime import spawn_background
-from monitor_fleet import select_monitor_in_cursor
+from monitor_fleet import select_monitor_in_cursor, probe_node_display
 from access_policy import valid_subscription_url, monitoring_setting
 
 def persist_config_results(uid, configs, results):
@@ -90,10 +90,6 @@ async def perform_fast_scan(context, uid, mode):
 
     if not monitor or not configs:
         return # چیزی برای تست نیست
-
-    ip, port, user = monitor['ip'], monitor['port'], monitor['username']
-    password = sec.decrypt(monitor['password'])
-    loop = asyncio.get_running_loop()
 
     # پردازش دسته‌ای (Batch Processing)
     chunk_size = 5
@@ -364,10 +360,6 @@ async def update_all_configs_status(update: Update, context: ContextTypes.DEFAUL
 
 async def background_update_all(context, uid, configs, monitor):
     """تابع پس‌زمینه برای تست همه کانفیگ‌ها"""
-    ip, port, user = monitor['ip'], monitor['port'], monitor['username']
-    password = sec.decrypt(monitor['password'])
-    loop = asyncio.get_running_loop()
-
     # پردازش دسته‌ای برای سرعت (مثلا ۳ تا همزمان)
     chunk_size = 3
     for i in range(0, len(configs), chunk_size):
@@ -412,12 +404,6 @@ async def handle_single_config_auto(update: Update, context: ContextTypes.DEFAUL
             # آپدیت پیام
             await status_msg.edit_text("🚀 **در حال تست اتصال به سرور تست...**")
 
-            ip, port, user = monitor['ip'], monitor['port'], monitor['username']
-            password = sec.decrypt(monitor['password'])
-            
-            # 2. اجرای دستور تست
-            safe_link = shlex.quote(link)
-            
             ok, output = await ServerMonitor.agent_request(monitor,link,timeout=45,uid=uid)
             
             # 3. تحلیل خروجی
@@ -426,21 +412,24 @@ async def handle_single_config_auto(update: Update, context: ContextTypes.DEFAUL
             if ok and data and (data.get('status') == 'OK' or 'protocol' in data):
                 now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
                 final_name = data.get('extracted_name', f"Config_{int(time.time())}").replace('+', ' ').strip()
-                score = data.get('score', 0)
-                ping = data.get('ping', 0)
-                
+                measured = data.get('status') == 'OK'
+                score = data.get('score', 0) if measured else 0
+                ping = data.get('ping') if measured else None
+                status = 'OK' if measured else 'Unknown'
+
                 # ذخیره در دیتابیس
                 with db.get_connection() as (conn, cur):
                         cur.execute(
-                            "INSERT INTO tunnel_configs (owner_id, type, link, name, added_at, quality_score, last_status, last_ping) VALUES (%s, 'single', %s, %s, %s, %s, 'OK', %s)", 
-                            (uid, link, final_name, now, score, ping)
+                            "INSERT INTO tunnel_configs (owner_id, type, link, name, added_at, quality_score, last_status, last_ping) VALUES (%s, 'single', %s, %s, %s, %s, %s, %s)",
+                            (uid, link, final_name, now, score, status, ping)
                         )
                         conn.commit()
                 
                 await status_msg.edit_text(
                     f"✅ **کانفیگ با موفقیت ثبت شد!**\n"
                     f"🏷 نام: `{final_name}`\n"
-                    f"⭐️ امتیاز: `{score}/10`"
+                    f"⭐️ امتیاز: `{score}/10`" if measured else
+                    f"✅ کانفیگ ثبت شد؛ وضعیت اتصال هنوز نامشخص است."
                 )
                 
                 # نمایش دکمه بازگشت
@@ -542,11 +531,6 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
                 # آپدیت پیام وضعیت
                 await status_msg.edit_text("🚀 **در حال تست اتصال کانفیگ...**\nلطفاً چند لحظه صبر کنید.")
 
-                ip, port, user, password = monitor['ip'], monitor['port'], monitor['username'], sec.decrypt(monitor['password'])
-                
-                # دستور اجرا (با shlex برای امنیت)
-                safe_link = shlex.quote(link)
-                
                 # 2. اجرای دستور در ترد جداگانه (Non-Blocking)
                 ok, output = await ServerMonitor.agent_request(monitor,link,timeout=60,uid=uid)
                 
@@ -562,8 +546,8 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
                         final_name = final_name.replace('+', ' ').strip()
                         
                         init_status = 'OK' if data.get('status') == 'OK' else 'Unknown'
-                        init_ping = data.get('ping', 0)
-                        score = data.get('score', 0)
+                        init_ping = data.get('ping') if init_status=='OK' else None
+                        score = data.get('score', 0) if init_status=='OK' else 0
                         
                         # ذخیره در دیتابیس
                         with db.get_connection() as (conn, cur):
@@ -580,7 +564,8 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
                             f"✅ **کانفیگ تکی ذخیره شد!**\n"
                             f"🏷 نام: `{final_name}`\n"
                             f"⭐️ امتیاز: `{score}/10`\n"
-                            f"🚀 سرعت دانلود: `{dl_spd}`"
+                            f"🚀 سرعت دانلود: `{dl_spd}`" if init_status=='OK' else
+                            "✅ کانفیگ تکی ذخیره شد؛ وضعیت اتصال هنوز نامشخص است."
                         )
                         await asyncio.sleep(2)
                         
@@ -590,8 +575,7 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
                         return
                 
                 # اگر خطا بود
-                err_preview = output[:200] if output else "No Output"
-                await status_msg.edit_text(f"❌ خطا: فرمت کانفیگ شناسایی نشد.\n\n⚠️ خروجی سرور:\n`{err_preview}`")
+                await status_msg.edit_text("⚪ بررسی کانفیگ کامل نشد؛ قالب کانفیگ یا وضعیت Agent را بررسی کنید.")
 
             except asyncio.CancelledError:
                 await status_msg.edit_text("🚫 عملیات توسط کاربر لغو شد.")
@@ -1120,7 +1104,7 @@ async def mass_update_test_start(update: Update, context: ContextTypes.DEFAULT_T
             f"⏳ **در حال آماده‌سازی برای تست همگانی...**\n"
             f"📦 تعداد ساب‌ها: `{len(subs)}`\n"
             f"👤 تعداد تکی‌ها: `{len(singles)}`\n"
-            f"📡 سرور تست: `{monitor['name']}`\n\n"
+            f"📡 سرور تست: `{probe_node_display(uid,monitor,SUPER_ADMIN_ID)}`\n\n"
             f"لطفاً صبر کنید..."
         )
 
