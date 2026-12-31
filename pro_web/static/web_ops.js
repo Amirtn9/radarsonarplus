@@ -103,8 +103,81 @@
  const externalReport=id('web-external-report');
  let externalSequence=0;
  window.SonarResetExternalReport=()=>{externalSequence++;if(externalReport)externalReport.textContent='';};
+ // Build the intelligence report using textContent only, even for third-party data.
+ function renderIPIntel(host, report) {
+   const a=report.analysis;
+   if(!a||!a.coverage){host.textContent=report.text||'نتیجه نامشخص است.';return;}
+   const make=(tag,cls,value)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(value!==undefined)e.textContent=String(value);return e;};
+   const add=(parent,tag,cls,value)=>{const e=make(tag,cls,value);parent.append(e);return e;};
+   const validLevel=v=>['low','medium','high','very_high','unknown'].includes(v)?v:'unknown';
+   const status={ok:'داده دریافت شد',partial:'داده ناقص',quota:'سهمیه پایان یافته',denied:'دسترسی رد شد',unavailable:'دسترسی ممکن نیست',busy:'مشغول',invalid_response:'پاسخ نامعتبر',not_configured:'کلید تنظیم نشده'};
+   const flags={detected:'گزارش شده',not_detected:'گزارش نشده',conflict:'اختلاف منابع',unknown:'نامشخص'};
+   const root=make('section','intel-report');
+   const hero=add(root,'div','intel-hero intel-'+validLevel(a.level));
+   const top=add(hero,'div','intel-hero-top');
+   add(top,'span','intel-kicker','SONAR RADAR · IP INTELLIGENCE');
+   add(top,'span','intel-pill','رده امتیاز: '+a.label);
+   const ip=add(hero,'h2','intel-ip',report.ip); ip.dir='ltr';
+   add(hero,'p','intel-muted',a.coverage.received+' / '+a.coverage.total+' منبع پاسخ داده‌اند · '+a.coverage.scored+' امتیاز مستقل');
+   if(a.peak)add(hero,'p','intel-muted','بالاترین رده بر اساس '+a.peak.provider+' است؛ امتیاز ترکیبی نیست.');
+   const grid=add(root,'div','intel-scores');
+   for(const item of a.scores||[]){
+     if(typeof item.value!=='number'||item.value<0||item.value>100)continue;
+     const card=add(grid,'div','intel-card intel-'+validLevel(item.level));
+     add(card,'span','intel-kicker',item.provider);
+     const value=add(card,'div','intel-score');value.dir='ltr';
+     add(value,'strong','',item.value);add(value,'span','intel-muted','/ 100');
+     const meter=add(card,'meter','intel-meter');meter.min=0;meter.max=100;meter.value=item.value;meter.setAttribute('aria-label',item.label);
+     add(card,'p','intel-muted',item.label+' · '+item.band);
+   }
+   if(!grid.childElementCount)add(grid,'p','intel-muted','امتیاز معتبر از منابع دریافت نشد.');
+   const card=(title)=>{const c=add(root,'section','intel-card');add(c,'h3','',title);return c;};
+   if(a.network?.source){
+     const net=card('هویت شبکه · '+a.network.source);
+     const list=add(net,'dl','intel-data');
+     for(const [k,label] of [['type','نوع IP'],['provider','ارائه‌دهنده'],['asn','ASN'],['range','بازه شبکه'],['country_name','کشور'],['country_code','کد کشور'],['city_name','شهر']]){
+       if(a.network[k]){add(list,'dt','intel-muted',label);const val=add(list,'dd','',a.network[k]);val.dir='auto';}
+     }
+     const ripe=(report.providers||[]).find(r=>r.provider==='RIPEstat'&&r.network?.range);
+     if(ripe&&a.network.source!=='RIPEstat'){add(list,'dt','intel-muted','مسیر BGP · RIPEstat');add(list,'dd','', (ripe.network.asn||'نامشخص')+' · '+ripe.network.range).dir='ltr';}
+   }
+   const detect=card('تشخیص اتصال و سابقه');
+   const sg=add(detect,'div','intel-signals');
+   for(const signal of a.signals||[]){
+     if(signal.state==='unknown'&&!['vpn','proxy','tor','tor_exit','hosting','anonymous','compromised','recent_abuse'].includes(signal.key))continue;
+     const row=add(sg,'div','intel-signal');
+     add(row,'span','',signal.label);
+     add(row,'span','intel-tag intel-'+(Object.hasOwn(flags,signal.state)?signal.state:'unknown'),flags[signal.state]||flags.unknown);
+     const evidence=(signal.positive?.length?'مثبت: '+signal.positive.join('، '):'')+(signal.negative?.length?' | منفی: '+signal.negative.join('، '):'');
+     if(evidence)add(row,'small','intel-muted',evidence);
+   }
+   if(a.operators?.length){const op=card('نام اپراتورهای شناسایی‌شده');for(const r of a.operators)add(op,'p','',r.name+' · '+r.provider);}
+   const analysis=card('جمع‌بندی تحلیلی');
+   const bullets=add(analysis,'ul','intel-insights');
+   for(const line of a.insights||[])add(bullets,'li','',line);
+   const sources=card('منابع و شواهد');
+   for(const row of report.providers||[]){
+     const detail=add(sources,'details','intel-provider');
+     const head=add(detail,'summary','');
+     add(head,'strong','',row.provider);add(head,'span','intel-muted',status[row.status]||'نامشخص');
+     if(row.checked_at)add(detail,'p','intel-muted','زمان استعلام: '+row.checked_at.replace('T',' ').replace('+00:00',' UTC'));
+     if(Number.isFinite(row.confidence))add(detail,'p','','اطمینان تشخیص: '+row.confidence+' / 100');
+     const ev=row.evidence||{};
+     for(const [k,label] of [['total_reports','گزارش‌ها در ۹۰ روز'],['distinct_reporters','گزارش‌دهندگان مستقل'],['last_reported_at','آخرین گزارش'],['last_seen','آخرین مشاهده'],['attack_count','رخدادهای ثبت‌شده']]){
+       if(ev[k]!=null)add(detail,'p','',label+': '+ev[k]);
+     }
+     for(const [k,label] of [['type','نوع شبکه'],['provider','ارائه‌دهنده'],['asn','ASN'],['range','بازه شبکه'],['country_code','کشور'],['city_name','شهر']]){
+       if(row.network?.[k])add(detail,'p','',label+': '+row.network[k]);
+     }
+   }
+   const complete=add(root,'details','intel-card');add(complete,'summary','','نسخه کامل متنی گزارش');
+   add(complete,'pre','intel-plain',report.text||'');
+   add(root,'p','intel-disclaimer',a.disclaimer);
+   host.replaceChildren(root);
+ }
+ window.SonarRenderIPIntel=renderIPIntel;
  for(const [button, endpoint, provider] of [
-   ['web-ip-reputation','ip-reputation','ProxyCheck.io / IPQualityScore (در صورت تنظیم)'],
+   ['web-ip-reputation','ip-reputation','ProxyCheck.io، RIPEstat و منابع کلیددار تنظیم‌شده (IPQS، AbuseIPDB و IPinfo)؛ فهرست Tor به‌صورت محلی مقایسه می‌شود'],
    ['web-network-check','network-check','Check-Host']]){
    id(button)?.addEventListener('click',async e=>{
      const sid=currentServer(),btn=e.currentTarget;
@@ -113,7 +186,10 @@
      btn.disabled=true; externalReport.textContent='در حال استعلام…';
      try{
        const r=await jsonPost(`/api/console/servers/${sid}/${endpoint}`,{});
-       if(currentServer()===sid&&externalSequence===seq)externalReport.textContent=r.text||'نتیجه نامشخص است.';
+       if(currentServer()===sid&&externalSequence===seq){
+         if(endpoint==='ip-reputation')renderIPIntel(externalReport,r);
+         else externalReport.textContent=r.text||'نتیجه نامشخص است.';
+       }
      }catch(err){
        if(currentServer()===sid&&externalSequence===seq)externalReport.textContent='استعلام ناموفق: '+err.message;
      }finally{btn.disabled=false;}

@@ -659,7 +659,7 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         from report_delivery import chunks
         await safe_answer(update.callback_query, 'در حال استعلام از API خارجی…')
         message = update.callback_query.message
-        wait_msg = await message.reply_text('⏳ در حال استعلام؛ تنها آدرس عمومی سرور به سرویس خارجی ارسال می‌شود.')
+        wait_msg = await message.reply_text('⏳ در حال تحلیل چندمنبعی IP؛ فقط IP عمومی به سرویس‌های فعال ارسال می‌شود. فهرست Tor به‌صورت محلی مقایسه می‌شود.' if act=='ipreputation' else '⏳ در حال استعلام؛ تنها آدرس عمومی سرور به سرویس خارجی ارسال می‌شود.')
         loop = asyncio.get_running_loop()
         try:
             if act == 'fullreport':

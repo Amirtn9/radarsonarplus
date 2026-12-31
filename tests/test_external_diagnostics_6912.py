@@ -21,9 +21,12 @@ IP='8.8.8.8'
 class Reputation(unittest.TestCase):
     def setUp(self):
         rep._CACHE.clear()
-        self.env=patch.dict(os.environ,{'SONAR_PROXYCHECK_API_KEY':'','SONAR_IPQS_API_KEY':''})
+        self.env=patch.dict(os.environ,{'SONAR_PROXYCHECK_API_KEY':'','SONAR_IPQS_API_KEY':'','SONAR_ABUSEIPDB_API_KEY':'','SONAR_IPINFO_TOKEN':''})
         self.env.start()
         self.addCleanup(self.env.stop)
+        for name,provider in [('_ripestat','RIPEstat'),('_tor_project','Tor Project')]:
+            p=patch.object(rep,name,return_value=rep._empty(provider,'unavailable'))
+            p.start();self.addCleanup(p.stop)
 
     def test_proxycheck_99_operator_and_cache(self):
         response={'status':'ok',IP:{
@@ -47,7 +50,7 @@ class Reputation(unittest.TestCase):
     def test_ipqs_separate_score(self):
         p={'status':'ok',IP:{'detections':{'risk':8},'network':{'type':'Residential'}}}
         q={'success':True,'fraud_score':99,'vpn':True,'active_vpn':True,'tor':False,'connection_type':'Corporate'}
-        with patch.dict(os.environ,{'SONAR_IPQS_API_KEY':'example-fixture'}),patch.object(rep,'_request',side_effect=[(p,'ok'),(q,'ok')]):
+        with patch.dict(os.environ,{'SONAR_IPQS_API_KEY':'example-fixture'}),patch.object(rep,'_request',side_effect=lambda url,params,**kw:(p,'ok') if 'proxycheck.io' in url else (q,'ok')):
             result=rep.lookup_ip(IP)
         self.assertEqual(result['providers'][0]['risk_score'],8)
         self.assertIsNone(result['providers'][0]['fraud_score'])

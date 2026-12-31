@@ -11,8 +11,11 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
+import json
+import unicodedata
 
 import requests
 
@@ -21,6 +24,8 @@ _LOCK = threading.RLock()
 _IN_FLIGHT = set()
 _SLOTS = threading.BoundedSemaphore(4)
 _FLAGS = ('proxy', 'vpn', 'tor', 'hosting', 'anonymous', 'compromised', 'scraper')
+_TOR_LOCK = threading.Lock()
+_TOR_CACHE = None
 
 
 def public_ip(value):
@@ -35,7 +40,7 @@ def public_ip(value):
 
 def _safe(value):
     if isinstance(value, (str, int)) and not isinstance(value, bool):
-        return ' '.join(str(value).split())[:160] or None
+        return ' '.join(''.join(c for c in str(value) if unicodedata.category(c) not in ('Cc','Cf')).split())[:160] or None
     return None
 
 
@@ -55,14 +60,15 @@ def _flag(value):
 
 def _empty(provider, status):
     return {'provider': provider, 'status': status,
-            'checked_at': datetime.now(timezone.utc).isoformat(),
-            'risk_score': None, 'fraud_score': None, 'confidence': None,
-            'network': {}, 'detections': {}, 'operator': None}
+            'checked_at': None if status=='not_configured' else datetime.now(timezone.utc).isoformat(),
+            'risk_score': None, 'fraud_score': None, 'abuse_score': None, 'confidence': None,
+            'network': {}, 'detections': {}, 'operator': None, 'evidence': {}}
 
 
-def _request(url, params):
+def _request_bytes(url, params, *, headers=None, limit=262144):
     try:
-        with requests.get(url, params=params, headers={'Accept': 'application/json'},
+        deadline = time.monotonic()+12
+        with requests.get(url, params=params, headers=headers or {'Accept': 'application/json'},
                           timeout=(3, 5), allow_redirects=False, stream=True) as response:
             if response.status_code == 429:
                 return None, 'quota'
@@ -70,16 +76,35 @@ def _request(url, params):
                 return None, 'denied'
             if response.status_code != 200:
                 return None, 'unavailable'
-            import json
             data = bytearray()
             for chunk in response.iter_content(chunk_size=16384):
                 data.extend(chunk)
-                if len(data) > 262144:
+                if len(data) > limit:
                     return None, 'invalid_response'
-            payload = json.loads(data)
-            return (payload, 'ok') if isinstance(payload, dict) else (None, 'invalid_response')
+                if time.monotonic()>deadline:
+                    return None, 'unavailable'
+            return bytes(data), 'ok'
     except (requests.RequestException, ValueError, TypeError):
         return None, 'unavailable'
+
+
+def _request(url, params, *, headers=None):
+    data,status = _request_bytes(url,params,headers=headers)
+    if data is None:return None,status
+    try:
+        payload = json.loads(data)
+        return (payload, 'ok') if isinstance(payload, dict) else (None, 'invalid_response')
+    except (ValueError,TypeError):
+        return None,'invalid_response'
+
+
+def _count(value):
+    return value if type(value) is int and 0<=value<=10**12 else None
+
+
+def _same_ip(value,ip):
+    return public_ip(value)==ip
+
 
 
 def _proxycheck(ip):
@@ -106,6 +131,9 @@ def _proxycheck(ip):
                   network={**{k: _safe(net.get(k)) for k in ('asn','provider','organisation','type','range')},
                            **{k: _safe(loc.get(k)) for k in ('country_name','country_code','city_name')}},
                   operator=_safe(operator.get('name')))
+    history=item.get('attack_history')
+    if isinstance(history,dict) and history and all(_count(v) is not None for v in history.values()):
+        result['evidence']['attack_count']=sum(history.values())
     if result['risk_score'] is None and not any(v is not None for v in result['detections'].values()):
         result['status'] = 'partial'
     return result
@@ -124,12 +152,113 @@ def _ipqs(ip):
         result['status'] = 'unavailable'
         return result
     result.update(fraud_score=_score(raw.get('fraud_score')),
-                  detections={k: _flag(raw.get(k)) for k in ('proxy','vpn','tor','active_vpn','active_tor','recent_abuse','bot_status')},
+                  detections={k: _flag(raw.get(k)) for k in ('proxy','vpn','tor','active_vpn','active_tor','recent_abuse','bot_status','frequent_abuser','high_risk_attacks','security_scanner')},
                   network={'provider': _safe(raw.get('ISP')), 'asn': _safe(raw.get('ASN')),
                            'type': _safe(raw.get('connection_type')), 'country_code': _safe(raw.get('country_code')),
                            'city_name': _safe(raw.get('city'))})
     if result['fraud_score'] is None:
         result['status'] = 'partial'
+    return result
+
+
+def _abuseipdb(ip):
+    key=os.getenv('SONAR_ABUSEIPDB_API_KEY','').strip()
+    result=_empty('AbuseIPDB','not_configured' if not key else 'unavailable')
+    if not key:return result
+    raw,status=_request('https://api.abuseipdb.com/api/v2/check',{'ipAddress':ip,'maxAgeInDays':90},
+                        headers={'Accept':'application/json','Key':key})
+    result['status']=status
+    if raw is None:return result
+    data=_dict(raw.get('data'))
+    if not _same_ip(data.get('ipAddress'),ip) or data.get('isPublic') is not True:
+        result['status']='invalid_response';return result
+    result.update(abuse_score=_score(data.get('abuseConfidenceScore')),
+                  network={'type':_safe(data.get('usageType')),'provider':_safe(data.get('isp')),
+                           'country_code':_safe(data.get('countryCode'))},
+                  detections={'tor':_flag(data.get('isTor'))},
+                  evidence={'total_reports':_count(data.get('totalReports')),
+                            'distinct_reporters':_count(data.get('numDistinctUsers')),
+                            'last_reported_at':_safe(data.get('lastReportedAt')),'window_days':90})
+    if result['abuse_score'] is None:result['status']='partial'
+    return result
+
+
+def _ipinfo(ip):
+    key=os.getenv('SONAR_IPINFO_TOKEN','').strip()
+    result=_empty('IPinfo','not_configured' if not key else 'unavailable')
+    if not key:return result
+    raw,status=_request('https://api.ipinfo.io/lookup/'+quote(ip,safe=':'),{'token':key})
+    result['status']=status
+    if raw is None:return result
+    if not _same_ip(raw.get('ip'),ip):
+        result['status']='invalid_response';return result
+    net,geo,anon=map(_dict,(raw.get('as'),raw.get('geo'),raw.get('anonymous')))
+    result.update(network={'asn':_safe(net.get('asn')),'provider':_safe(net.get('name')),
+                           'type':_safe(net.get('type')),'country_name':_safe(geo.get('country')),
+                           'country_code':_safe(geo.get('country_code')),'city_name':_safe(geo.get('city'))},
+                  detections={**{k:_flag(anon.get('is_'+k)) for k in ('vpn','proxy','tor','relay','res_proxy')},
+                              'hosting':_flag(raw.get('is_hosting')),'anonymous':_flag(raw.get('is_anonymous'))},
+                  operator=_safe(anon.get('name')))
+    if not any(v is not None for v in result['detections'].values()):result['status']='partial'
+    return result
+
+
+def _ripestat(ip):
+    result=_empty('RIPEstat','unavailable')
+    raw,status=_request('https://stat.ripe.net/data/network-info/data.json',{'resource':ip})
+    result['status']=status
+    if raw is None:return result
+    data=_dict(raw.get('data'))
+    prefix=data.get('prefix');asns=data.get('asns')
+    try:
+        valid=ipaddress.ip_address(ip) in ipaddress.ip_network(prefix,strict=True)
+    except (ValueError,TypeError):valid=False
+    if raw.get('status')!='ok' or not valid or not isinstance(asns,list):
+        result['status']='partial';return result
+    values=[]
+    for value in asns[:12]:
+        if type(value) in (str,int) and str(value).isdigit() and len(str(value))<=10 and 0<int(value)<=4294967295:
+            values.append('AS'+str(int(value)))
+    result['network']={'range':str(prefix),'asn':', '.join(dict.fromkeys(values)) or None}
+    if not values:result['status']='partial'
+    return result
+
+
+def _tor_list():
+    """Download the official measured exit list once, not the requested IP.
+    Missing IPv6 coverage and old/malformed feeds are never a negative match."""
+    global _TOR_CACHE
+    with _TOR_LOCK:
+        if _TOR_CACHE and _TOR_CACHE[0]>time.monotonic():return _TOR_CACHE[1:]
+        raw,status=_request_bytes('https://check.torproject.org/exit-addresses',{},
+                                  headers={'Accept':'text/plain'},limit=2*1024*1024)
+        now=datetime.now(timezone.utc);addresses={}
+        if raw is not None:
+            try:
+                for line in raw.decode('ascii').splitlines():
+                    if not line.startswith('ExitAddress '):continue
+                    parts=line.split()
+                    if len(parts)!=4:continue
+                    target=public_ip(parts[1])
+                    seen=datetime.fromisoformat(parts[2]+'T'+parts[3]).replace(tzinfo=timezone.utc)
+                    if target and now-timedelta(hours=48)<=seen<=now+timedelta(minutes=10):
+                        addresses[target]=max(seen,addresses.get(target,seen))
+                if not addresses:status='invalid_response'
+            except (ValueError,UnicodeError):status='invalid_response';addresses={}
+        _TOR_CACHE=(time.monotonic()+(600 if status=='ok' else 30),status,addresses,now.isoformat())
+        return _TOR_CACHE[1:]
+
+
+def _tor_project(ip):
+    status,addresses,checked_at=_tor_list()
+    result=_empty('Tor Project',status)
+    result['checked_at']=checked_at
+    if status!='ok':return result
+    # The list records observed exit addresses, not every Tor relay.
+    supported=any(ipaddress.ip_address(a).version==ipaddress.ip_address(ip).version for a in addresses)
+    result['detections']={'tor_exit':ip in addresses if supported else None}
+    if ip in addresses:result['evidence']['last_seen']=addresses[ip].isoformat()
+    if not supported:result['status']='partial'
     return result
 
 
@@ -146,7 +275,10 @@ def _cached(provider, ip, lookup):
             return _empty(provider, 'busy')
         _IN_FLIGHT.add(key)
     try:
-        result = lookup(ip)
+        try:
+            result = lookup(ip)
+        except Exception:
+            result = _empty(provider,'unavailable')
         ttl = 300 if result['status'] in ('ok', 'partial') else 30
         with _LOCK:
             _CACHE[key] = (time.monotonic() + ttl, result)
@@ -164,45 +296,176 @@ def lookup_ip(value, *, include_ipqs=True):
     ip = public_ip(value)
     if ip is None:
         return {'ip': None, 'status': 'unsupported_target', 'providers': []}
-    providers = [_cached('ProxyCheck.io', ip, _proxycheck)]
-    if include_ipqs and os.getenv('SONAR_IPQS_API_KEY', '').strip():
-        providers.append(_cached('IPQualityScore', ip, _ipqs))
-    return {'ip': ip, 'status': 'ok' if any(r['status'] in ('ok', 'partial') for r in providers) else 'unknown',
-            'providers': providers}
+    # The historical datacenter action uses only ProxyCheck; no extra disclosure.
+    specs=[('ProxyCheck.io',_proxycheck,None)]
+    if include_ipqs:
+        specs += [('IPQualityScore',_ipqs,'SONAR_IPQS_API_KEY'),
+                  ('AbuseIPDB',_abuseipdb,'SONAR_ABUSEIPDB_API_KEY'),
+                  ('IPinfo',_ipinfo,'SONAR_IPINFO_TOKEN'),
+                  ('RIPEstat',_ripestat,None),('Tor Project',_tor_project,None)]
+    def run(spec):
+        name,fn,key=spec
+        if key and not os.getenv(key,'').strip():return _empty(name,'not_configured')
+        return _cached(name,ip,fn)
+    if len(specs)==1:providers=[run(specs[0])]
+    else:
+        # Per-report workers are capped by the same global network semaphore.
+        with ThreadPoolExecutor(max_workers=4,thread_name_prefix='ip-intel') as pool:
+            providers=list(pool.map(run,specs))
+    report={'ip':ip,'status':'ok' if any(r['status'] in ('ok','partial') for r in providers) else 'unknown',
+            'providers':providers}
+    report['analysis']=analyse(report)
+    return report
 
 
 _STATUS = {'ok':'داده دریافت شد', 'partial':'داده ناقص', 'quota':'سهمیه پایان یافته',
            'denied':'دسترسی رد شد', 'unavailable':'سرویس در دسترس نیست',
            'busy':'سرویس مشغول است', 'invalid_response':'پاسخ نامعتبر',
            'not_configured':'کلید تنظیم نشده'}
-_FLAG_LABELS = {'proxy':'Proxy', 'vpn':'VPN', 'tor':'Tor', 'hosting':'Hosting',
+_FLAG_LABELS = {'proxy':'Proxy', 'vpn':'VPN', 'tor':'Tor (تشخیص سرویس)', 'hosting':'دیتاسنتر',
                 'anonymous':'ناشناس‌ساز', 'compromised':'آلوده گزارش‌شده', 'scraper':'Scraper',
-                'active_vpn':'VPN فعال', 'active_tor':'Tor فعال', 'recent_abuse':'سوءاستفاده اخیر', 'bot_status':'Bot'}
+                'active_vpn':'VPN فعال', 'active_tor':'Tor فعال', 'recent_abuse':'سوءاستفاده اخیر',
+                'bot_status':'ربات', 'relay':'Relay','res_proxy':'پراکسی خانگی',
+                'tor_exit':'خروجی مشاهده‌شده Tor','frequent_abuser':'سوءاستفاده مکرر',
+                'high_risk_attacks':'حملات پرریسک','security_scanner':'اسکن امنیتی'}
+_PRIMARY_FLAGS=('vpn','proxy','tor','tor_exit','hosting','anonymous','relay','res_proxy',
+                'compromised','recent_abuse','frequent_abuser','high_risk_attacks','scraper','bot_status','active_vpn','active_tor','security_scanner')
+_SCORE_META={'ProxyCheck.io':('risk_score','ریسک منبع'), 'IPQualityScore':('fraud_score','امتیاز تقلب IPQS'),
+             'AbuseIPDB':('abuse_score','اطمینان سوءاستفاده')}
+_LEVELS={'unknown':'نامشخص','low':'پایین','medium':'متوسط','high':'بالا','very_high':'بسیار بالا'}
+_ICONS={'unknown':'⚪','low':'🟢','medium':'🟡','high':'🟠','very_high':'🔴'}
+_ORDER=['unknown','low','medium','high','very_high']
+
+
+def _level(provider,value):
+    if value is None:return 'unknown'
+    if provider=='ProxyCheck.io':
+        return 'very_high' if value>=76 else 'high' if value>=51 else 'medium' if value>=26 else 'low'
+    if provider=='IPQualityScore':
+        return 'very_high' if value>=90 else 'high' if value>=75 else 'low'
+    # AbuseIPDB confidence is not a fraud probability. These are local display bands.
+    return 'very_high' if value>=90 else 'high' if value>=75 else 'medium' if value>0 else 'low'
+
+
+def analyse(report):
+    rows=report.get('providers',[])
+    usable=[r for r in rows if r.get('status') in ('ok','partial')]
+    scores=[]
+    for row in usable:
+        meta=_SCORE_META.get(row['provider'])
+        if meta and _score(row.get(meta[0])) is not None:
+            v=row[meta[0]];level=_level(row['provider'],v)
+            band='زیر آستانه مشکوک IPQS' if row['provider']=='IPQualityScore' and v<75 else _LEVELS[level]
+            scores.append({'provider':row['provider'],'label':meta[1],'value':v,'level':level,'band':band})
+    peak=max(scores,key=lambda x:_ORDER.index(x['level']),default=None)
+    signals=[]
+    for flag in _PRIMARY_FLAGS:
+        positive=[r['provider'] for r in usable if r.get('detections',{}).get(flag) is True]
+        negative=[r['provider'] for r in usable if r.get('detections',{}).get(flag) is False]
+        state='conflict' if positive and negative else 'detected' if positive else 'not_detected' if negative else 'unknown'
+        signals.append({'key':flag,'label':_FLAG_LABELS[flag],'state':state,'positive':positive,'negative':negative})
+    by_key={r['key']:r for r in signals}
+    sources={r['provider']:r for r in usable}
+    network={}
+    # Keep individual source data in the cards; don't present a mixed identity as one provider.
+    for row in usable:
+        if any(v for v in row.get('network',{}).values()):
+            network={'source':row['provider'],**{k:v for k,v in row['network'].items() if v}}
+            break
+    operators=[{'provider':r['provider'],'name':r['operator']} for r in usable if r.get('operator')]
+    insights=[]
+    proxy=sources.get('ProxyCheck.io',{})
+    if proxy.get('risk_score')==33 and proxy.get('detections',{}).get('hosting') is True:
+        insights.append('ریسک ۳۳ با امتیاز پایه Hosting در ProxyCheck سازگار است؛ به‌تنهایی نشانه کلاهبرداری نیست.')
+    elif by_key['hosting']['positive']:
+        insights.append('IP به عنوان میزبانی/دیتاسنتر گزارش شده؛ این نوع شبکه به‌تنهایی دلیل سوءاستفاده نیست.')
+    for flag,label in [('vpn','VPN'),('proxy','Proxy'),('tor','Tor'),('res_proxy','پراکسی خانگی')]:
+        signal=by_key[flag]
+        if signal['state']=='conflict':
+            insights.append(f'تشخیص {label} میان منابع متفاوت است: '+', '.join(signal['positive'])+' گزارش مثبت؛ '+', '.join(signal['negative'])+' گزارش منفی.')
+        elif signal['state']=='detected':
+            insights.append(f'{label} توسط '+', '.join(signal['positive'])+' گزارش شده است.')
+    if by_key['tor_exit']['positive']:
+        insights.append('این IP در فهرست خروجی‌های مشاهده‌شده Tor Project وجود دارد؛ این به معنی اثبات سوءاستفاده نیست.')
+    ipqs=sources.get('IPQualityScore',{})
+    fraud=ipqs.get('fraud_score')
+    if fraud is not None and fraud>=75:
+        insights.append(f'امتیاز IPQS برابر {fraud} است؛ '+('به آستانه پرریسک منبع رسیده' if fraud>=90 else 'از آستانه مشکوک منبع گذشته')+'، اما احتمال قطعی کلاهبرداری نیست.')
+    abuse=sources.get('AbuseIPDB',{}).get('evidence',{})
+    if abuse.get('total_reports') is not None:
+        insights.append(f"AbuseIPDB: {abuse['total_reports']} گزارش در ۹۰ روز اخیر؛ گزارش‌ها لزوماً اثبات جرم نیستند.")
+    if any(by_key[k]['positive'] for k in ('compromised','recent_abuse','frequent_abuser','high_risk_attacks')):
+        insights.append('حداقل یک منبع سیگنال سوءاستفاده/آلودگی گزارش کرده است؛ جزئیات منبع را بررسی کنید.')
+    if all(by_key[k]['state']=='not_detected' for k in ('vpn','proxy','tor')):
+        insights.append('منابع پاسخ‌دهنده VPN، Proxy یا Tor را گزارش نکرده‌اند؛ این نتیجه محدود به پوشش و زمان مشاهده آن منابع است.')
+    reputation=[r for r in usable if r['provider']!='RIPEstat' and r['provider']!='Tor Project']
+    if not scores:insights.append('هیچ امتیاز ریسک یا تقلب معتبر دریافت نشده؛ درباره کیفیت IP نمی‌توان نتیجه عددی گرفت.')
+    elif len(scores)==1:insights.append('فقط یک منبع امتیاز داده است؛ برای ارزیابی مستقل، کلید منابع دیگر را تنظیم کنید.')
+    if sum(row.get('status')=='not_configured' for row in rows):
+        insights.append('برخی منابع به دلیل نبود کلید API بررسی نشده‌اند.')
+    return {'level':peak['level'] if peak else 'unknown','label':_LEVELS[peak['level']] if peak else 'نامشخص',
+            'peak':peak,'scores':scores,'signals':signals,'network':network,'operators':operators,'insights':insights,
+            'coverage':{'received':len(usable),'total':len(rows),'reputation':len(reputation),'scored':len(scores),
+                        'configured':sum(r.get('status')!='not_configured' for r in rows)},
+            'disclaimer':'امتیازها مستقل‌اند و میانگین یا احتمال کلاهبرداری نیستند. عدم تشخیص، ضمانت پاکی IP نیست؛ وضعیت محتوای ترافیک یا فعال بودن VPN روی سرور از این داده‌ها اثبات نمی‌شود.'}
+
+
+def _bar(value):
+    n=min(10,max(0,int(value/10+0.5)))
+    return '▰'*n+'▱'*(10-n)
+
+
+def _date(value):
+    try:
+        dt=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+        if dt.tzinfo is None:return _safe(value) or 'نامشخص'
+        return dt.astimezone(timezone.utc).strftime('%Y-%m-%d · %H:%M UTC')
+    except (ValueError,TypeError):return 'نامشخص'
 
 
 def format_reputation(report):
     if report['status'] == 'unsupported_target':
         return 'فقط IP عمومی معتبر (IPv4/IPv6) قابل استعلام است.'
-    lines = [f"🛡 اعتبار IP: {report['ip']}"]
+    a=report.get('analysis') or analyse(report)
+    c=a['coverage']
+    lines=[ '🛡 SONAR RADAR | تحلیل اعتبار IP', '━━━━━━━━━━━━━━━━━━━━',
+            f"🌐 {report['ip']}", f"{_ICONS[a['level']]} بالاترین رده امتیاز منابع: {a['label']}",
+            f"📊 پوشش: {c['received']} از {c['total']} منبع · {c['scored']} امتیاز مستقل"]
+    if a['peak']:lines.append(f"منبع هشدار: {a['peak']['provider']}")
+    lines+=['','📈 ارزیابی عددی منابع']
+    if not a['scores']:lines.append('⚪ امتیاز قابل استناد دریافت نشد.')
+    for item in a['scores']:
+        lines.append(f"{_ICONS[item['level']]} {item['provider']} · {item['label']}\n   {_bar(item['value'])}  {item['value']} / 100 · {item['band']}")
+    network=a['network']
+    if network:
+        lines+=['','🌍 هویت شبکه · '+network['source']]
+        for key,label in [('type','نوع IP'),('provider','مالک/ارائه‌دهنده'),('asn','ASN'),('range','بازه شبکه'),('country_name','کشور'),('country_code','کد کشور'),('city_name','شهر')]:
+            if network.get(key):lines.append(f"• {label}: {network[key]}")
+    routing=next((r['network'] for r in report['providers'] if r['provider']=='RIPEstat' and r.get('network')),None)
+    if routing and network.get('source')!='RIPEstat':
+        lines.append(f"• مسیر BGP (RIPEstat): {routing.get('asn') or 'نامشخص'} · {routing.get('range') or 'نامشخص'}")
+    lines+=['','🔎 تشخیص اتصال و سابقه']
+    for sig in a['signals']:
+        if sig['key'] not in ('vpn','proxy','tor','tor_exit','hosting','anonymous','compromised','recent_abuse') and sig['state']=='unknown':continue
+        state=sig['state'];yes=sig['positive'];no=sig['negative']
+        if state=='conflict':desc='⚠️ اختلاف · + '+', '.join(yes)+' | − '+', '.join(no)
+        elif state=='detected':desc='🟠 گزارش شده · '+', '.join(yes)
+        elif state=='not_detected':desc='⚪ گزارش نشده · '+', '.join(no)
+        else:desc='◌ نامشخص'
+        lines.append(f"{sig['label']}: {desc}")
+    if a['operators']:
+        lines+=['','🏷 نام سرویس گزارش‌شده']+[f"• {r['name']} · {r['provider']}" for r in a['operators']]
+    lines+=['','🧠 جمع‌بندی تحلیلی']+[f"• {v}" for v in a['insights']]
+    lines+=['','📡 منابع و زمان استعلام (UTC)']
     for row in report['providers']:
-        lines += ['', f"{row['provider']} — {_STATUS.get(row['status'], 'نامشخص')}", f"زمان استعلام: {row['checked_at']}"]
-        score = row['risk_score'] if row['provider']=='ProxyCheck.io' else row['fraud_score']
-        label = 'ریسک' if row['provider']=='ProxyCheck.io' else 'امتیاز تقلب'
-        lines.append(f"{label}: {str(score)+' / 100' if score is not None else 'نامشخص'}")
-        if score is not None:
-            if row['provider']=='ProxyCheck.io':
-                band='زیاد' if score>=76 else 'بالا رفته' if score>=51 else 'متوسط' if score>=26 else 'پایین'
-            else:
-                band='پرریسک' if score>=90 else 'مشکوک' if score>=75 else 'زیر آستانه مشکوک'
-            lines.append(f'رده ریسک: {band}')
-        if row['confidence'] is not None:
-            lines.append(f"اطمینان تشخیص: {row['confidence']} / 100")
-        network = row['network']
-        for field, title in [('type','نوع شبکه'),('provider','ارائه‌دهنده'),('asn','ASN'),('country_name','کشور'),('country_code','کد کشور'),('city_name','شهر')]:
-            if network.get(field):
-                lines.append(f"{title}: {network[field]}")
-        for flag, value in row['detections'].items():
-            lines.append(f"{_FLAG_LABELS.get(flag, flag)}: {('بله' if value else 'خیر') if value is not None else 'نامشخص'}")
-        lines.append(f"نام سرویس/اپراتور: {row['operator'] or 'نامشخص'}")
-    lines += ['', 'امتیاز و تشخیص‌ها نظر سرویس هستند؛ اثبات کلاهبرداری یا تضمین تمیزی IP نیستند. نام Psiphon یا هر VPN فقط در صورت گزارش واقعی منبع نمایش داده می‌شود.']
+        lines.append(f"{'✓' if row['status'] in ('ok','partial') else '—'} {row['provider']} · {_STATUS.get(row['status'],'نامشخص')}")
+        if row['status'] in ('ok','partial'):
+            lines.append('   '+_date(row['checked_at']))
+        if row.get('confidence') is not None:lines.append(f"   اطمینان تشخیص: {row['confidence']} / 100")
+        ev=row.get('evidence',{})
+        if ev.get('distinct_reporters') is not None:lines.append(f"   گزارش‌دهندگان مستقل: {ev['distinct_reporters']}")
+        if ev.get('last_reported_at'):lines.append(f"   آخرین گزارش: {_date(ev['last_reported_at'])}")
+        if ev.get('last_seen'):lines.append(f"   آخرین مشاهده: {_date(ev['last_seen'])}")
+        if ev.get('attack_count') is not None:lines.append(f"   رخدادهای ثبت‌شده: {ev['attack_count']}")
+    lines+=['','ⓘ '+a['disclaimer']]
     return '\n'.join(lines)

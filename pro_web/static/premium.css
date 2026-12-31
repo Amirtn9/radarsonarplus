@@ -572,3 +572,43 @@ html[data-client="telegram"] .shell { min-height: var(--tg-viewport-height, 100d
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Independent-source IP intelligence, designed for desktop and Telegram Mini App. */
+.intel-report{display:grid;gap:12px;white-space:normal;overflow-wrap:anywhere;margin:14px 0;line-height:1.75}
+.intel-report h2,.intel-report h3,.intel-report p{margin:0}
+.intel-report h3{font-size:15px;font-weight:750;line-height:1.5}
+.intel-hero,.intel-card{border:1px solid var(--outline-strong);background:var(--surface);border-radius:18px;padding:16px;min-width:0}
+.intel-hero{background:linear-gradient(135deg,color-mix(in srgb,var(--intel-tone,var(--accent)) 11%,var(--surface)),var(--surface));border-color:color-mix(in srgb,var(--intel-tone,var(--accent)) 36%,var(--outline))}
+.intel-hero-top,.intel-score,.intel-provider summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.intel-kicker{font-size:11px;color:var(--sub);letter-spacing:.045em;font-weight:700}
+.intel-ip{font-size:clamp(21px,4vw,30px);font-variant-numeric:tabular-nums;text-align:right;margin:8px 0!important}
+.intel-muted{font-size:12px;color:var(--sub)}
+.intel-pill,.intel-tag{font-size:11px;font-weight:700;border-radius:99px;padding:4px 10px;color:var(--intel-tone,var(--sub));background:color-mix(in srgb,var(--intel-tone,var(--sub)) 13%,transparent);border:1px solid color-mix(in srgb,var(--intel-tone,var(--sub)) 25%,transparent)}
+.intel-low{--intel-tone:var(--green)}
+.intel-medium,.intel-detected,.intel-conflict{--intel-tone:var(--amber)}
+.intel-high{--intel-tone:#f59e49}
+.intel-very_high{--intel-tone:var(--red)}
+.intel-unknown,.intel-not_detected{--intel-tone:var(--sub)}
+.intel-scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:9px}
+.intel-score{justify-content:flex-start;align-items:baseline;color:var(--intel-tone,var(--text));font-variant-numeric:tabular-nums}
+.intel-score strong{font-size:30px;line-height:1.2}
+.intel-meter{width:100%;height:12px;accent-color:var(--intel-tone,var(--accent))}
+.intel-meter::-webkit-meter-bar{background:var(--surface3);border:0;border-radius:6px}
+.intel-meter::-webkit-meter-optimum-value{background:var(--intel-tone,var(--accent));border-radius:6px}
+.intel-meter::-moz-meter-bar{background:var(--intel-tone,var(--accent));border-radius:6px}
+.intel-data{display:grid;grid-template-columns:minmax(80px,.75fr) minmax(0,1.5fr);gap:7px 12px;margin:10px 0 0}
+.intel-data dd{margin:0;font-weight:600}
+.intel-signals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:8px;margin-top:12px}
+.intel-signal{border:1px solid var(--outline);border-radius:11px;padding:10px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;background:var(--surface2)}
+.intel-signal small{flex:1 0 100%;font-size:11px}
+.intel-insights{padding-inline-start:20px;margin:10px 0 0;display:grid;gap:5px}
+.intel-provider{border-top:1px solid var(--outline);padding:8px 0;margin-top:4px}
+.intel-provider summary,.intel-card summary{cursor:pointer;list-style:none}
+.intel-provider summary::before{content:'+';color:var(--accent)}
+.intel-provider[open] summary::before{content:'−'}
+.intel-provider p{padding:3px 10px;font-size:12px}
+.intel-plain{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12px;margin:8px 0 0}
+.intel-disclaimer{color:var(--sub);font-size:11px}
+@media(max-width:520px){.intel-card,.intel-hero{padding:12px;border-radius:15px}.intel-report{gap:9px}.intel-signal{padding:8px}.intel-data{gap:5px 9px}}
+
+#web-external-report{white-space:pre-wrap;overflow-wrap:anywhere}

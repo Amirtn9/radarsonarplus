@@ -1,3 +1,11 @@
+# RadarSonarPlus 6.9.15 — Multi-source IP intelligence (2026-12-31)
+
+- Add official AbuseIPDB (90-day abuse reports), IPinfo (privacy/network), RIPEstat (BGP metadata), and Tor Project observed-exit list to the existing ProxyCheck.io and IPQualityScore lookups.
+- Separate provider risk, fraud and abuse-confidence scores instead of manufacturing a combined fraud probability. Explain the Hosting baseline, detection conflicts, source coverage, missing credentials and uncertainty.
+- Lookup configured sources concurrently, with globally bounded slots, caches, strict IP and response validation, bounded HTTPS transfers and no redirects. The Tor exit list is downloaded once and compared locally; only public target IPs are transmitted to applicable sources.
+- Render readable Telegram intelligence summaries and responsive, accessible web/Mini App score cards, meters, source details, detection badges, and full plain-text output with safe text rendering.
+- Add offline schema, privacy, conflict, stale feed and browser-layout regression tests.
+
 # RadarSonarPlus 6.9.14 — Premium quota, workspace navigation and Agent TLS (2026-12-31)
 
 - Apply Telegram admin server-capacity grants and exact limits to authoritative subscription overrides atomically; preserve purchased snapshots, wallet, dates and other resource limits.

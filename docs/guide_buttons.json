@@ -1536,15 +1536,9 @@
     "admin": false
   },
   {
-    "label": "🛡 اعتبار IP (API خارجی)",
+    "label": "🛡 تحلیل هوشمند اعتبار IP",
     "category": "همکاری",
-    "description": "IP عمومی سرور را با ProxyCheck.io و در صورت تنظیم کلید با IPQualityScore بررسی می‌کند. امتیاز ریسک، VPN، Proxy، Tor و نوع شبکه نظر منبع است و اثبات کلاهبرداری نیست.",
-    "admin": false
-  },
-  {
-    "label": "🛡 بررسی اعتبار IP (API خارجی)",
-    "category": "همکاری",
-    "description": "IP عمومی سرور را با ProxyCheck.io و در صورت تنظیم کلید با IPQualityScore بررسی می‌کند. امتیاز ریسک، VPN، Proxy، Tor و نوع شبکه نظر منبع است و اثبات کلاهبرداری نیست.",
+    "description": "IP عمومی سرور را با ProxyCheck.io، RIPEstat، فهرست رسمی Tor و منابع کلیددار IPQualityScore، AbuseIPDB و IPinfo مقایسه می‌کند. امتیازها مستقل‌اند؛ نبود کلید یا اختلاف منابع به‌صراحت نمایش داده می‌شود.",
     "admin": false
   },
   {
@@ -1914,7 +1908,7 @@
     "admin": true
   },
   {
-    "label": "🏢 مدیریت سازمانی 6.9.14",
+    "label": "🏢 مدیریت سازمانی 6.9.15",
     "category": "مدیریت",
     "description": "مرکز عملیات گروهی، سلامت سرورها، انتشار Agent، گزارش‌ها و سیاست‌های سازمان را برای مدیر مجاز باز می‌کند.",
     "admin": true

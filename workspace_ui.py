@@ -136,7 +136,7 @@ async def server_tools(update,context):
     buttons=[
         [B('📊 گزارش کامل',callback_data=f'act_fullreport_{sid}')],
         [B('🌐 تست ارتباط ایران',callback_data=f'act_checkhost_{sid}')],
-        [B('🛡 اعتبار IP (API خارجی)',callback_data=f'act_ipreputation_{sid}')],
+        [B('🛡 تحلیل هوشمند اعتبار IP',callback_data=f'act_ipreputation_{sid}')],
         [B('🔐 بررسی و تأیید کلید SSH',callback_data=f'ssh_existing_{sid}')],
         [B('🚀 تست سرعت',callback_data=f'act_speedtest_{sid}'),B('📉 نمودار مصرف',callback_data=f'act_chart_{sid}')],
         [B('🧹 پاکسازی RAM',callback_data=f'act_clearcache_{sid}')],
@@ -163,7 +163,7 @@ async def server_advanced(update,context):
         await safe_callback_answer(update.callback_query, 'سرور در دسترس نیست.',show_alert=True);return
     kb=M([
       [B('🏢 اطلاعات دیتاسنتر',callback_data=f'act_datacenter_{sid}'),B('📝 گزارش جهانی',callback_data=f'act_fullreport_{sid}')],
-      [B('🛡 بررسی اعتبار IP (API خارجی)',callback_data=f'act_ipreputation_{sid}')],
+      [B('🛡 تحلیل هوشمند اعتبار IP',callback_data=f'act_ipreputation_{sid}')],
       [B('📥 نصب ابزار سرعت',callback_data=f'act_installspeed_{sid}'),B('📦 بروزرسانی مخازن',callback_data=f'act_repoupdate_{sid}')],
       [B('💎 ارتقای سیستم',callback_data=f'act_fullupdate_{sid}'),B('🧹 پاکسازی دیسک',callback_data=f'act_cleandisk_{sid}')],
       [B('🛠 اجرای اسکریپت',callback_data=f'act_installscript_{sid}'),B('🧩 نصب/رفع ایجنت',callback_data=f'act_installagent_{sid}')],
