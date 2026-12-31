@@ -1,3 +1,9 @@
+# RadarSonarPlus 6.9.16 — IPLocation.net IP intelligence (2026-12-31)
+
+- Add optional official IPLocation.net v2 Proxy Check with bearer authentication, independent fraud score, VPN/Proxy/Tor flags, reported operator, proxy type, threat and last-seen age.
+- Show missing/contradictory fields as unknown; distinguish quota/authentication failures and preserve all other provider results. No web scraping or automatic requests.
+- Add regression tests for documented POST schema, string scores, duplicates, missing credentials and failed lookups.
+
 # RadarSonarPlus 6.9.15 — Multi-source IP intelligence (2026-12-31)
 
 - Add official AbuseIPDB (90-day abuse reports), IPinfo (privacy/network), RIPEstat (BGP metadata), and Tor Project observed-exit list to the existing ProxyCheck.io and IPQualityScore lookups.

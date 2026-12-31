@@ -65,11 +65,13 @@ def _empty(provider, status):
             'network': {}, 'detections': {}, 'operator': None, 'evidence': {}}
 
 
-def _request_bytes(url, params, *, headers=None, limit=262144):
+def _request_bytes(url, params, *, headers=None, limit=262144, json_body=None):
     try:
         deadline = time.monotonic()+12
-        with requests.get(url, params=params, headers=headers or {'Accept': 'application/json'},
-                          timeout=(3, 5), allow_redirects=False, stream=True) as response:
+        method = requests.post if json_body is not None else requests.get
+        body = {'json': json_body} if json_body is not None else {}
+        with method(url, params=params, headers=headers or {'Accept': 'application/json'},
+                    timeout=(3, 5), allow_redirects=False, stream=True, **body) as response:
             if response.status_code == 429:
                 return None, 'quota'
             if response.status_code in (401, 403):
@@ -88,8 +90,9 @@ def _request_bytes(url, params, *, headers=None, limit=262144):
         return None, 'unavailable'
 
 
-def _request(url, params, *, headers=None):
-    data,status = _request_bytes(url,params,headers=headers)
+def _request(url, params, *, headers=None, json_body=None):
+    extra = {'json_body':json_body} if json_body is not None else {}
+    data,status = _request_bytes(url,params,headers=headers,**extra)
     if data is None:return None,status
     try:
         payload = json.loads(data)
@@ -203,6 +206,56 @@ def _ipinfo(ip):
     return result
 
 
+def _iplocation(ip):
+    """Official IPLocation.net v2, not a scrape of its public lookup page."""
+    key = os.getenv('SONAR_IPLOCATION_API_KEY', '').strip()
+    result = _empty('IPLocation.net', 'not_configured' if not key else 'unavailable')
+    if not key:
+        return result
+    raw, status = _request('https://api.iplocation.net/v2/proxy-check', {},
+                           headers={'Accept':'application/json','Authorization':'Bearer '+key},
+                           json_body={'ip':ip})
+    result['status'] = status
+    if raw is None:
+        return result
+    code = str(raw.get('response_code'))
+    if code != '200':
+        result['status'] = {'429':'quota','401':'denied','403':'denied'}.get(code,'invalid_response')
+        return result
+    if not _same_ip(raw.get('ip'),ip):
+        result['status'] = 'invalid_response'
+        return result
+    details = _dict(raw.get('proxy_details'))
+
+    def value(name, normalizer):
+        # Duplicate fields are documented at both levels; do not resolve contradictory data by guessing.
+        top, nested = normalizer(raw.get(name)), normalizer(details.get(name))
+        if top is not None and nested is not None and top != nested:
+            return None
+        return top if top is not None else nested
+
+    def numeric(v):
+        # The documented score and age are strings, unlike the other providers.
+        if isinstance(v,str) and len(v)<=16 and v.isascii() and v.replace('.', '', 1).isdigit():
+            v = float(v) if '.' in v else int(v)
+        return v
+
+    def label(v):
+        v = _safe(v)
+        return v if v and v.casefold() not in ('-','unknown','n/a','none','null','not detected') else None
+
+    result['fraud_score'] = value('fraud_score',lambda v:_score(numeric(v)))
+    result['detections'] = {flag:value('is_'+flag,_flag) for flag in ('proxy','vpn','tor')}
+    result['operator'] = value('provider',label)
+    result['evidence'] = {'proxy_type':value('proxy_type',label),
+                          'threat':value('threat',label),
+                          'last_seen_days':value('last_seen_days',lambda v:_count(numeric(v)))}
+    # "result" describes a matching active proxy-list record, not a universal VPN/Proxy flag.
+    if result['fraud_score'] is None or not any(v is not None for v in result['detections'].values()):
+        result['status'] = 'partial'
+    return result
+
+
 def _ripestat(ip):
     result=_empty('RIPEstat','unavailable')
     raw,status=_request('https://stat.ripe.net/data/network-info/data.json',{'resource':ip})
@@ -302,6 +355,7 @@ def lookup_ip(value, *, include_ipqs=True):
         specs += [('IPQualityScore',_ipqs,'SONAR_IPQS_API_KEY'),
                   ('AbuseIPDB',_abuseipdb,'SONAR_ABUSEIPDB_API_KEY'),
                   ('IPinfo',_ipinfo,'SONAR_IPINFO_TOKEN'),
+                  ('IPLocation.net',_iplocation,'SONAR_IPLOCATION_API_KEY'),
                   ('RIPEstat',_ripestat,None),('Tor Project',_tor_project,None)]
     def run(spec):
         name,fn,key=spec
@@ -331,7 +385,8 @@ _FLAG_LABELS = {'proxy':'Proxy', 'vpn':'VPN', 'tor':'Tor (تشخیص سرویس)
 _PRIMARY_FLAGS=('vpn','proxy','tor','tor_exit','hosting','anonymous','relay','res_proxy',
                 'compromised','recent_abuse','frequent_abuser','high_risk_attacks','scraper','bot_status','active_vpn','active_tor','security_scanner')
 _SCORE_META={'ProxyCheck.io':('risk_score','ریسک منبع'), 'IPQualityScore':('fraud_score','امتیاز تقلب IPQS'),
-             'AbuseIPDB':('abuse_score','اطمینان سوءاستفاده')}
+             'AbuseIPDB':('abuse_score','اطمینان سوءاستفاده'),
+             'IPLocation.net':('fraud_score','امتیاز تقلب IP2Location')}
 _LEVELS={'unknown':'نامشخص','low':'پایین','medium':'متوسط','high':'بالا','very_high':'بسیار بالا'}
 _ICONS={'unknown':'⚪','low':'🟢','medium':'🟡','high':'🟠','very_high':'🔴'}
 _ORDER=['unknown','low','medium','high','very_high']
@@ -339,7 +394,7 @@ _ORDER=['unknown','low','medium','high','very_high']
 
 def _level(provider,value):
     if value is None:return 'unknown'
-    if provider=='ProxyCheck.io':
+    if provider in ('ProxyCheck.io','IPLocation.net'):
         return 'very_high' if value>=76 else 'high' if value>=51 else 'medium' if value>=26 else 'low'
     if provider=='IPQualityScore':
         return 'very_high' if value>=90 else 'high' if value>=75 else 'low'
@@ -356,6 +411,7 @@ def analyse(report):
         if meta and _score(row.get(meta[0])) is not None:
             v=row[meta[0]];level=_level(row['provider'],v)
             band='زیر آستانه مشکوک IPQS' if row['provider']=='IPQualityScore' and v<75 else _LEVELS[level]
+            if row['provider']=='IPLocation.net':band+=' (رده محلی رادار)'
             scores.append({'provider':row['provider'],'label':meta[1],'value':v,'level':level,'band':band})
     peak=max(scores,key=lambda x:_ORDER.index(x['level']),default=None)
     signals=[]
@@ -391,6 +447,9 @@ def analyse(report):
     fraud=ipqs.get('fraud_score')
     if fraud is not None and fraud>=75:
         insights.append(f'امتیاز IPQS برابر {fraud} است؛ '+('به آستانه پرریسک منبع رسیده' if fraud>=90 else 'از آستانه مشکوک منبع گذشته')+'، اما احتمال قطعی کلاهبرداری نیست.')
+    loc=sources.get('IPLocation.net',{})
+    if loc.get('fraud_score') is not None:
+        insights.append(f"IPLocation.net امتیاز تقلب {loc['fraud_score']} از ۱۰۰ را گزارش کرده؛ رده آن در رادار محلی است و با امتیاز سایر منابع یکسان نیست.")
     abuse=sources.get('AbuseIPDB',{}).get('evidence',{})
     if abuse.get('total_reports') is not None:
         insights.append(f"AbuseIPDB: {abuse['total_reports']} گزارش در ۹۰ روز اخیر؛ گزارش‌ها لزوماً اثبات جرم نیستند.")
@@ -466,6 +525,9 @@ def format_reputation(report):
         if ev.get('distinct_reporters') is not None:lines.append(f"   گزارش‌دهندگان مستقل: {ev['distinct_reporters']}")
         if ev.get('last_reported_at'):lines.append(f"   آخرین گزارش: {_date(ev['last_reported_at'])}")
         if ev.get('last_seen'):lines.append(f"   آخرین مشاهده: {_date(ev['last_seen'])}")
+        if ev.get('proxy_type'):lines.append(f"   نوع اتصال گزارش‌شده: {ev['proxy_type']}")
+        if ev.get('threat'):lines.append(f"   تهدید گزارش‌شده: {ev['threat']}")
+        if ev.get('last_seen_days') is not None:lines.append(f"   آخرین مشاهده (روز قبل): {ev['last_seen_days']}")
         if ev.get('attack_count') is not None:lines.append(f"   رخدادهای ثبت‌شده: {ev['attack_count']}")
     lines+=['','ⓘ '+a['disclaimer']]
     return '\n'.join(lines)

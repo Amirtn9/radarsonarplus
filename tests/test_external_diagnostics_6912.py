@@ -21,7 +21,7 @@ IP='8.8.8.8'
 class Reputation(unittest.TestCase):
     def setUp(self):
         rep._CACHE.clear()
-        self.env=patch.dict(os.environ,{'SONAR_PROXYCHECK_API_KEY':'','SONAR_IPQS_API_KEY':'','SONAR_ABUSEIPDB_API_KEY':'','SONAR_IPINFO_TOKEN':''})
+        self.env=patch.dict(os.environ,{'SONAR_PROXYCHECK_API_KEY':'','SONAR_IPQS_API_KEY':'','SONAR_ABUSEIPDB_API_KEY':'','SONAR_IPINFO_TOKEN':'','SONAR_IPLOCATION_API_KEY':''})
         self.env.start()
         self.addCleanup(self.env.stop)
         for name,provider in [('_ripestat','RIPEstat'),('_tor_project','Tor Project')]:

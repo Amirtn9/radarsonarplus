@@ -17,7 +17,7 @@ def literal(node):
 
 def explanation(label, callback):
     if callback.startswith('act_ipreputation_'):
-        return 'IP عمومی سرور را با ProxyCheck.io، RIPEstat، فهرست رسمی Tor و منابع کلیددار IPQualityScore، AbuseIPDB و IPinfo مقایسه می‌کند. امتیازها مستقل‌اند؛ نبود کلید یا اختلاف منابع به‌صراحت نمایش داده می‌شود.'
+        return 'IP عمومی سرور را با ProxyCheck.io، RIPEstat، فهرست رسمی Tor و منابع کلیددار IPQualityScore، AbuseIPDB، IPinfo و IPLocation.net مقایسه می‌کند. امتیازها مستقل‌اند؛ نبود کلید یا اختلاف منابع به‌صراحت نمایش داده می‌شود.'
     if callback.startswith('admin_emoji_'):
         return 'تنظیم بسته ایموجی سفارشی ربات برای مدیر اصلی؛ پس از بررسی پریمیوم بودن ادمین و آزمایش مجوز ربات در تلگرام، آیکون دکمه‌ها و ایموجی پیام‌ها تغییر می‌کنند. در صورت رد تلگرام، ایموجی عادی حفظ می‌شود.'
     if callback.startswith('bill_'):

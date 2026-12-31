@@ -1538,7 +1538,7 @@
   {
     "label": "🛡 تحلیل هوشمند اعتبار IP",
     "category": "همکاری",
-    "description": "IP عمومی سرور را با ProxyCheck.io، RIPEstat، فهرست رسمی Tor و منابع کلیددار IPQualityScore، AbuseIPDB و IPinfo مقایسه می‌کند. امتیازها مستقل‌اند؛ نبود کلید یا اختلاف منابع به‌صراحت نمایش داده می‌شود.",
+    "description": "IP عمومی سرور را با ProxyCheck.io، RIPEstat، فهرست رسمی Tor و منابع کلیددار IPQualityScore، AbuseIPDB، IPinfo و IPLocation.net مقایسه می‌کند. امتیازها مستقل‌اند؛ نبود کلید یا اختلاف منابع به‌صراحت نمایش داده می‌شود.",
     "admin": false
   },
   {
@@ -1908,7 +1908,7 @@
     "admin": true
   },
   {
-    "label": "🏢 مدیریت سازمانی 6.9.15",
+    "label": "🏢 مدیریت سازمانی 6.9.16",
     "category": "مدیریت",
     "description": "مرکز عملیات گروهی، سلامت سرورها، انتشار Agent، گزارش‌ها و سیاست‌های سازمان را برای مدیر مجاز باز می‌کند.",
     "admin": true

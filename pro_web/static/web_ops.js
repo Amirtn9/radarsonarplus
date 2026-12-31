@@ -163,7 +163,7 @@
      if(row.checked_at)add(detail,'p','intel-muted','زمان استعلام: '+row.checked_at.replace('T',' ').replace('+00:00',' UTC'));
      if(Number.isFinite(row.confidence))add(detail,'p','','اطمینان تشخیص: '+row.confidence+' / 100');
      const ev=row.evidence||{};
-     for(const [k,label] of [['total_reports','گزارش‌ها در ۹۰ روز'],['distinct_reporters','گزارش‌دهندگان مستقل'],['last_reported_at','آخرین گزارش'],['last_seen','آخرین مشاهده'],['attack_count','رخدادهای ثبت‌شده']]){
+     for(const [k,label] of [['total_reports','گزارش‌ها در ۹۰ روز'],['distinct_reporters','گزارش‌دهندگان مستقل'],['last_reported_at','آخرین گزارش'],['last_seen','آخرین مشاهده'],['attack_count','رخدادهای ثبت‌شده'],['proxy_type','نوع اتصال گزارش‌شده'],['threat','تهدید گزارش‌شده'],['last_seen_days','آخرین مشاهده (روز قبل)']]){
        if(ev[k]!=null)add(detail,'p','',label+': '+ev[k]);
      }
      for(const [k,label] of [['type','نوع شبکه'],['provider','ارائه‌دهنده'],['asn','ASN'],['range','بازه شبکه'],['country_code','کشور'],['city_name','شهر']]){
@@ -177,7 +177,7 @@
  }
  window.SonarRenderIPIntel=renderIPIntel;
  for(const [button, endpoint, provider] of [
-   ['web-ip-reputation','ip-reputation','ProxyCheck.io، RIPEstat و منابع کلیددار تنظیم‌شده (IPQS، AbuseIPDB و IPinfo)؛ فهرست Tor به‌صورت محلی مقایسه می‌شود'],
+   ['web-ip-reputation','ip-reputation','ProxyCheck.io، RIPEstat و منابع کلیددار تنظیم‌شده (IPQS، AbuseIPDB، IPinfo و IPLocation.net)؛ فهرست Tor به‌صورت محلی مقایسه می‌شود'],
    ['web-network-check','network-check','Check-Host']]){
    id(button)?.addEventListener('click',async e=>{
      const sid=currentServer(),btn=e.currentTarget;

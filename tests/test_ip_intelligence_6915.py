@@ -8,7 +8,7 @@ import ip_reputation as rep
 IP='8.8.8.8'
 NOW=datetime.now(timezone.utc)
 KEYS={'SONAR_IPQS_API_KEY':'fixture','SONAR_ABUSEIPDB_API_KEY':'fixture',
-      'SONAR_IPINFO_TOKEN':'fixture','SONAR_PROXYCHECK_API_KEY':''}
+      'SONAR_IPINFO_TOKEN':'fixture','SONAR_PROXYCHECK_API_KEY':'','SONAR_IPLOCATION_API_KEY':''}
 
 
 class Intelligence(unittest.TestCase):
@@ -54,7 +54,7 @@ class Intelligence(unittest.TestCase):
         stamp=NOW.strftime('%Y-%m-%d %H:%M:%S')
         with patch.dict(os.environ,KEYS),patch.object(rep,'_request',side_effect=request) as req,patch.object(rep,'_request_bytes',return_value=(f'ExitAddress {IP} {stamp}\n'.encode(),'ok')) as tor:
             r=rep.lookup_ip(IP);a=r['analysis']
-            self.assertEqual(a['coverage'],{'received':6,'total':6,'reputation':4,'scored':3,'configured':6})
+            self.assertEqual(a['coverage'],{'received':6,'total':7,'reputation':4,'scored':3,'configured':6})
             self.assertEqual({x['provider']:x['value'] for x in a['scores']},{'ProxyCheck.io':33,'IPQualityScore':99,'AbuseIPDB':15})
             self.assertEqual(a['peak']['provider'],'IPQualityScore')
             vpn=next(x for x in a['signals'] if x['key']=='vpn')
