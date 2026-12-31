@@ -5,7 +5,7 @@
  async function module(name,global){
   const root=byId(name);if(!root)return;
   let message=root.querySelector('.module-status');if(!message){message=document.createElement('div');message.className='module-status route-loading';message.setAttribute('role','status');root.prepend(message);}message.textContent='در حال آماده‌سازی این بخش…';root.setAttribute('aria-busy','true');for(const form of root.querySelectorAll('form'))form.inert=true;
-  try{await window.SonarUI.script('/static/'+name+'.js');message.remove();root.removeAttribute('aria-busy');for(const form of root.querySelectorAll('form'))form.inert=false;if(state.tab===name)await window[global].load();}
+  try{await window.SonarUI.script('/static/'+name+'.js'+(name==='balancer'?'?v=6.9.19':''));message.remove();root.removeAttribute('aria-busy');for(const form of root.querySelectorAll('form'))form.inert=false;if(state.tab===name)await window[global].load();}
   catch(error){root.removeAttribute('aria-busy');message.className='module-status error-state';message.textContent='بارگذاری این بخش انجام نشد. اتصال را بررسی و دوباره تلاش کنید.';const retry=document.createElement('button');retry.type='button';retry.textContent='تلاش دوباره';retry.onclick=()=>module(name,global);message.append(retry);}
  }
  let unlockedViewport=window.innerHeight;

@@ -211,13 +211,31 @@
     for(const s of known.values()){const option=safeNode('option',s.name||String(s.id));option.value=String(s.id);target.append(option);}
     if(selected&&known.has(Number(selected)))target.value=selected;
     const choice=await request('/api/fleet/choice');el('fleet-choice').textContent=choice.selected_id?`Agent پیشنهادی فعلی: شماره ${choice.selected_id}`:'فعلاً Agent سالم با آزمون اخیر موجود نیست؛ نصب یا سلامت WSS را بررسی کنید.';
-    const offered=new Set(fleetData.map(x=>x.id));
-    for(const s of Array.isArray(serverList)?serverList:[]){
-      if(offered.has(s.id))continue;
-      const region=s.location_type==='ir'?'ایران':'خارج';
-      const btn=safeNode('button',`🤝 پیشنهاد سرور ${region} «${s.name}» برای Agent`,`fleet-offer`);
-      btn.onclick=async()=>{if(!await window.SonarUI.confirm('با اشتراک منابع فنی این سرور با استخر مانیتورینگ موافقید؟'))return;try{await jsonPost('/api/fleet/offer',{server_id:s.id,enabled:true});await loadFleet();}catch(e){toast(e.message);}};
-      fleetList.append(btn);
+    const shared=el('fleet-sharing'),shareList=el('fleet-share-candidates');
+    if(shared&&shareList){
+      shared.hidden=fleetAdmin;
+      shareList.replaceChildren();
+      if(!fleetAdmin){
+        try{
+          const own=await request('/api/fleet/share-candidates');
+          if(!own.length)shareList.append(safeNode('p','سرور فعال متعلق به این حساب پیدا نشد.','muted'));
+          for(const server of own){
+            const card=safeNode('article'),region=server.location_type==='ir'?'ایران':'خارج';
+            card.append(safeNode('strong',server.name),safeNode('small',region+' · '+(server.offered?(server.approved?'اشتراک تأییدشده':'در انتظار تأیید مدیر'):'اشتراک غیرفعال'),'muted'));
+            const button=safeNode('button',server.offered?'لغو اجازه اشتراک':'اجازه اشتراک Agent',server.offered?'destructive':'fleet-offer');
+            button.type='button';button.onclick=async()=>{
+              button.disabled=true;
+              try{
+                const text=server.offered?'اجازه استفاده از این سرور برای مسیرها و پایش مشترک لغو شود؟':'اجازه می‌دهید این Agent پس از تأیید مدیر در پایش و مسیرهای مشترک رادار استفاده شود؟ در هر زمان می‌توانید لغو کنید.';
+                if(!await window.SonarUI.confirm(text))return;
+                await jsonPost('/api/fleet/offer',{server_id:server.id,enabled:!server.offered});
+                toast(server.offered?'اجازه اشتراک لغو شد.':'اجازه اشتراک ثبت شد.');await loadFleet();
+              }catch(e){toast(e.message);}finally{button.disabled=false;}
+            };
+            card.append(button);shareList.append(card);
+          }
+        }catch(e){shareList.append(safeNode('p',e.message,'bad'));}
+      }
     }
    }catch(e){fleetList.replaceChildren(safeNode('p',e.message,'bad'));}
  }

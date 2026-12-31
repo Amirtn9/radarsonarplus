@@ -240,37 +240,52 @@ def offer(db, uid, server_id, enabled):
         conn.commit()
 
 
-def approve(db, admin_id, server_id, enabled):
-    admin_id=int(admin_id)
-    with db.get_connection() as (conn,cur):
-        if not enabled:
-            cur.execute('''SELECT s.id,s.owner_id,f.offered_by FROM servers s
-                LEFT JOIN monitor_fleet_nodes f ON f.server_id=s.id
-                WHERE s.id=%s AND s.is_active=1 AND s.location_type IN ('ir','ext') FOR UPDATE OF s''',(int(server_id),))
-            row=cur.fetchone()
-            if not row:raise ValueError('Active server required')
-            cur.execute('''UPDATE monitor_fleet_nodes SET enabled=FALSE,approved_by=NULL,relay_ready=FALSE,
-                relay_failure_until=NULL,changed_at=NOW() WHERE server_id=%s''',(int(server_id),))
-            if getattr(cur,'rowcount',1)==0:raise ValueError('Agent is not currently registered in the relay pool')
-            conn.commit()
-            return
-        cur.execute('''SELECT s.id,s.owner_id FROM servers s JOIN agent_nodes a ON s.agent_id=a.id
-            WHERE s.id=%s AND s.is_active=1 AND s.location_type IN ('ir','ext')
-              AND a.agent_cert_pem<>'' AND a.agent_token<>'' FOR UPDATE OF s''',(int(server_id),))
+def _approve_in_cursor(cur, admin_id, server_id, enabled):
+    if not enabled:
+        cur.execute('''SELECT s.id,s.owner_id,f.offered_by FROM servers s
+            LEFT JOIN monitor_fleet_nodes f ON f.server_id=s.id
+            WHERE s.id=%s AND s.is_active=1 AND s.location_type IN ('ir','ext') FOR UPDATE OF s''',(int(server_id),))
         row=cur.fetchone()
-        if not row:raise ValueError('Active enrolled Agent required (install/repair TLS first)')
-        owner=int(row['owner_id'])
-        if owner!=admin_id:
-            cur.execute('SELECT 1 FROM monitor_fleet_nodes WHERE server_id=%s AND offered_by=%s AND admin_only=FALSE FOR UPDATE',(int(server_id),owner))
-            if not cur.fetchone():
-                raise PermissionError('Server owner must explicitly offer this Agent before administrator approval')
-        # Admin-owned nodes stay private; user-owned nodes are shared only after explicit owner opt-in.
-        admin_only=(owner==admin_id)
-        cur.execute('''INSERT INTO monitor_fleet_nodes(server_id,offered_by,enabled,approved_by,admin_only)
-              VALUES(%s,%s,TRUE,%s,%s) ON CONFLICT (server_id) DO UPDATE SET
-              enabled=TRUE,approved_by=EXCLUDED.approved_by,admin_only=EXCLUDED.admin_only,changed_at=NOW()''',
-              (int(server_id),owner,admin_id,admin_only))
+        if not row:raise ValueError('Active server required')
+        cur.execute('''UPDATE monitor_fleet_nodes SET enabled=FALSE,approved_by=NULL,relay_ready=FALSE,
+            relay_failure_until=NULL,changed_at=NOW() WHERE server_id=%s''',(int(server_id),))
+        if getattr(cur,'rowcount',1)==0:raise ValueError('Agent is not currently registered in the relay pool')
+        return
+    cur.execute('''SELECT s.id,s.owner_id FROM servers s JOIN agent_nodes a ON s.agent_id=a.id
+        AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
+        WHERE s.id=%s AND s.is_active=1 AND s.location_type IN ('ir','ext')
+          AND a.agent_cert_pem<>'' AND a.agent_token<>'' FOR UPDATE OF s''',(int(server_id),))
+    row=cur.fetchone()
+    if not row:raise ValueError('Active enrolled Agent required (install/repair TLS first)')
+    owner=int(row['owner_id'])
+    if owner!=admin_id:
+        cur.execute('SELECT 1 FROM monitor_fleet_nodes WHERE server_id=%s AND offered_by=%s AND admin_only=FALSE FOR UPDATE',(int(server_id),owner))
+        if not cur.fetchone():
+            raise PermissionError('Server owner must explicitly offer this Agent before administrator approval')
+    # Admin-owned nodes stay private; user-owned nodes are shared only after explicit owner opt-in.
+    admin_only=(owner==admin_id)
+    cur.execute('''INSERT INTO monitor_fleet_nodes(server_id,offered_by,enabled,approved_by,admin_only)
+          VALUES(%s,%s,TRUE,%s,%s) ON CONFLICT (server_id) DO UPDATE SET
+          enabled=TRUE,approved_by=EXCLUDED.approved_by,admin_only=EXCLUDED.admin_only,changed_at=NOW()''',
+          (int(server_id),owner,admin_id,admin_only))
+
+
+def approve_many(db, admin_id, server_ids, enabled):
+    """Atomic approval of 1–30 registered Agents; never bypass the owner offer."""
+    admin_id=int(admin_id)
+    ids=sorted(set(int(sid) for sid in server_ids))
+    if admin_id<1 or not ids or len(ids)>30 or any(sid<1 for sid in ids):
+        raise ValueError('Select 1–30 valid Agent IDs')
+    with db.get_connection() as (conn,cur):
+        for sid in ids:
+            _approve_in_cursor(cur,admin_id,sid,enabled)
         conn.commit()
+    return len(ids)
+
+
+def approve(db, admin_id, server_id, enabled):
+    return approve_many(db,admin_id,[server_id],enabled)
+
 
 def set_policy(db, strategy):
     if strategy not in POLICIES: raise ValueError('Unsupported balancing policy')

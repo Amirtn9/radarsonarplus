@@ -1,3 +1,11 @@
+# RadarSonarPlus 6.9.19 — Agent inventory and relay management (2026-12-31)
+
+- Responsive RTL relay inventory with wider cards, clear route/activation status, region/name/IP filters, actionable selection and visible bulk counts.
+- Direct approval of enrolled administrator-owned and previously opted-in Agents; queue the existing authenticated install-and-activate workflow directly for administrator-owned servers missing enrollment.
+- Make selection independent from enabled state, prevent duplicate mutations, and use one transaction for an approval/disable batch. Require a matching TLS/token Agent identity and retain owner opt-in, role, region and health restrictions.
+- Give server owners a complete owner-scoped consent list with one-time offer and revoke controls; no opt-in is created by an administrator on another owner's behalf.
+- Add mock API and DOM regressions, and responsive browser tests for CI. No production hosts or credentials are used in tests.
+
 # RadarSonarPlus 6.9.18 — Telegram report delivery resilience (2026-12-31)
 
 - Keep unmatched Unicode emoji intact; retry the original payload once after a definitive rejection of injected entities or button formatting, never after an ambiguous send.

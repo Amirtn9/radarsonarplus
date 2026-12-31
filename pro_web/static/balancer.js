@@ -9,7 +9,100 @@
     return item;
   };
   const locationName = value => value === 'ir' ? 'ایران' : value === 'ext' ? 'خارج' : 'نامشخص';
-  let current = [],loadSequence=0;
+  let current = [],loadSequence=0,activeRoutes=new Set(),jobs=new Map(),selected=new Set(),busy=false,loading=false;
+  const fa=value=>Number(value).toLocaleString('fa-IR');
+  const isActive=item=>!!(item.enabled&&item.approved);
+  const authorized=item=>!!(item.owned_by_admin||item.owner_opted_in);
+  const enrolled=item=>!!(item.tls_enrolled&&item.token_configured);
+  const pending=item=>['queued','running'].includes(jobs.get(Number(item.id))?.state);
+  const canActivate=item=>authorized(item)&&enrolled(item)&&!isActive(item)&&!pending(item);
+  const canInstall=item=>!!item.owned_by_admin&&!enrolled(item)&&!pending(item)&&!isActive(item);
+  const canDisable=item=>isActive(item);
+  const selectable=item=>canActivate(item)||canInstall(item)||canDisable(item);
+  const matchesState=(item,filter)=>filter==='all'||(filter==='active'&&isActive(item))||
+    (filter==='ready'&&canActivate(item))||(filter==='install'&&item.owned_by_admin&&!enrolled(item))||
+    (filter==='restricted'&&!selectable(item)&&!pending(item));
+  const chosen=predicate=>current.filter(item=>selected.has(Number(item.id))&&predicate(item)).map(item=>Number(item.id));
+  const visible=()=>{
+    const search=(byId('relay-search')?.value||'').trim().toLowerCase(),region=byId('relay-region-filter')?.value||'all',filter=byId('relay-state-filter')?.value||'all';
+    return current.filter(item=>(region==='all'||item.location_type===region)&&matchesState(item,filter)&&
+      (!search||[item.name,item.ip,String(item.id)].some(value=>String(value||'').toLowerCase().includes(search))));
+  };
+  function updateSelection(){
+    const visibleSelectable=visible().filter(selectable),all=byId('relay-select-all');
+    if(all){all.checked=visibleSelectable.length>0&&visibleSelectable.every(item=>selected.has(Number(item.id)));
+      all.indeterminate=!all.checked&&visibleSelectable.some(item=>selected.has(Number(item.id)));all.disabled=busy||loading||!visibleSelectable.length;}
+    const count=byId('relay-selection-count');if(count)count.textContent=fa(selected.size)+' انتخاب';
+    for(const [id,predicate,label] of [['relay-approve-selected',canActivate,'فعال‌سازی'],['relay-install-selected',canInstall,'نصب و فعال‌سازی'],['relay-disable-selected',canDisable,'غیرفعال‌سازی']]){
+      const button=byId(id),n=chosen(predicate).length;if(button){button.disabled=busy||loading||!n;button.textContent=label+(n?' ('+fa(n)+')':'');}
+    }
+    const clear=byId('relay-clear-selection');if(clear)clear.disabled=busy||loading||!selected.size;
+    for(const checkbox of document.querySelectorAll('#relay-candidates .relay-check')){
+      const item=current.find(row=>Number(row.id)===Number(checkbox.value));
+      checkbox.checked=selected.has(Number(checkbox.value));checkbox.disabled=busy||loading||!item||!selectable(item);
+      checkbox.closest('.relay-candidate').dataset.selected=String(checkbox.checked);
+    }
+    for(const button of document.querySelectorAll('#relay-candidates .relay-mutation'))button.disabled=busy||loading;
+  }
+  function cardState(item){
+    if(pending(item))return ['install',jobs.get(Number(item.id)).state==='queued'?'نصب در صف':'نصب در حال اجرا'];
+    if(activeRoutes.has(Number(item.id))&&navigator.onLine!==false&&window.SonarAgentCards.fresh(item.last_probe_at))return ['route','مسیر جایگزین آماده'];
+    if(isActive(item))return ['active','تأیید شده · هنوز در مسیر نیست'];
+    if(canActivate(item))return ['ready','قابل فعال‌سازی'];
+    if(!authorized(item))return ['restricted','مجوز اشتراک ثبت نشده'];
+    if(!enrolled(item))return ['install','نیازمند نصب / تعمیر Agent'];
+    return ['restricted','فعلاً غیرقابل فعال‌سازی'];
+  }
+  function renderCards(){
+    const candidates=byId('relay-candidates'),summary=byId('relay-summary');if(!candidates)return;
+    const rows=visible(),availableIds=new Set(rows.filter(selectable).map(item=>Number(item.id)));
+    selected=new Set([...selected].filter(id=>availableIds.has(id)));
+    if(summary){summary.replaceChildren();for(const [label,count] of [['کل سرورها',current.length],['فعال در استخر',current.filter(isActive).length],
+      ['مسیر آماده در آخرین دریافت',activeRoutes.size],['قابل فعال‌سازی',current.filter(canActivate).length]]){
+      const stat=node('div');stat.append(node('strong',fa(count)),node('small',label));summary.append(stat);
+    }}
+    candidates.replaceChildren();
+    if(!rows.length)candidates.append(node('p',current.length?'سروری با این فیلتر پیدا نشد.':'سرور فعالی برای مدیریت Agent پیدا نشد.','muted'));
+    for(const item of rows){
+      const card=node('article',null,'relay-candidate'),header=node('div',null,'relay-candidate-head');
+      const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='relay-check';checkbox.value=String(item.id);
+      checkbox.setAttribute('aria-label',`انتخاب Agent ${item.name||item.id}`);
+      checkbox.addEventListener('change',()=>{if(checkbox.checked)selected.add(Number(item.id));else selected.delete(Number(item.id));updateSelection();});
+      header.append(checkbox,node('strong',item.name||`سرور #${item.id}`),node('span',locationName(item.location_type),'relay-region'));card.append(header);
+      const [kind,label]=cardState(item),status=node('div',null,'relay-card-status'),badge=node('span',label,'relay-state');badge.dataset.status=kind;
+      status.append(badge);if(isActive(item))status.append(node('span',`اولویت ${fa(item.route_priority??100)}`,'relay-state'));card.append(status);
+      const meta=node('div',null,'relay-meta');meta.append(node('bdi',`#${item.id}`),node('bdi',`${item.ip||'—'} / SSH ${item.port||'—'}`),node('bdi',`WSS ${item.ws_port||'—'}`));card.append(meta);
+      const consent=item.owned_by_admin?'متعلق به مدیر اصلی':item.owner_opted_in?'اشتراک مجاز · تأیید یک‌باره مالک':'اشتراک مجاز نشده؛ نیازمند اجازه مالک';
+      card.append(node('p',consent,'relay-owner'));
+      const actions=window.SonarAgentCards.attach(card,item,{showIdentity:false,showOwnerHint:false});
+      const addAction=(label,cls,fn)=>{const button=node('button',label,'relay-mutation '+(cls||''));button.type='button';button.onclick=fn;actions.append(button);};
+      if(canActivate(item))addAction('فعال‌سازی','primary',()=>applyAction('approve',[Number(item.id)]));
+      if(canInstall(item))addAction('نصب و فعال‌سازی','primary',()=>applyAction('install',[Number(item.id)]));
+      if(isActive(item)){addAction('تنظیم اولویت','',()=>priorityDialog(item));addAction('غیرفعال‌سازی','destructive',()=>applyAction('disable',[Number(item.id)]));}
+      if(authorized(item)&&!item.owned_by_admin&&!enrolled(item)&&!isActive(item))card.append(node('p','مالک باید Agent را نصب یا تعمیر کند؛ سپس از همین صفحه فعال می‌شود.','relay-owner'));
+      const job=jobs.get(Number(item.id));
+      if(job&&['failed','needs_review'].includes(job.state)&&!enrolled(item))card.append(node('p','آخرین نصب نیازمند بررسی است؛ جزئیات سرور یا بخش نصب Agent را باز کنید.','relay-owner'));
+      candidates.append(card);
+    }
+    updateSelection();
+  }
+  async function applyAction(action,ids){
+    if(busy||loading||!ids.length)return;
+    const options={
+      approve:{limit:30,prompt:`فعال‌سازی ${fa(ids.length)} Agent مجاز؟ نود پس از heartbeat موفق وارد مسیرهای جایگزین می‌شود.`,success:'تأیید ثبت شد؛ ورود به مسیر پس از آزمون موفق.'},
+      install:{limit:12,prompt:`نصب/تعمیر Agent روی ${fa(ids.length)} سرور متعلق به مدیر اصلی و فعال‌سازی پس از اعتبارسنجی WSS؟ این عملیات روی سرور واقعی اجرا می‌شود.`,success:'نصب در صف قرار گرفت؛ پس از آزمون موفق فعال می‌شود.'},
+      disable:{limit:30,prompt:`غیرفعال‌سازی ${fa(ids.length)} Agent انتخاب‌شده؟ نصب Agent و پایش شخصی حذف نمی‌شود.`,success:'Agentهای انتخاب‌شده از استخر خارج شدند.'}
+    };
+    const option=options[action];if(ids.length>option.limit){toast(`حداکثر ${fa(option.limit)} سرور را در یک مرحله انتخاب کنید.`);return;}
+    busy=true;updateSelection();
+    try{
+      if(!await window.SonarUI.confirm(option.prompt))return;
+      if(action==='install')await jsonPost('/api/fleet/install',{server_ids:ids,port_mode:'stored',confirmed:true});
+      else await jsonPost('/api/fleet/approve',{server_ids:ids,enabled:action==='approve'});
+      ids.forEach(id=>selected.delete(id));toast(option.success);await load();
+    }catch(error){toast('عملیات انجام نشد: '+error.message);await load();}
+    finally{busy=false;updateSelection();}
+  }
 
   async function load() {
     const sequence=++loadSequence;
@@ -17,15 +110,17 @@
     const candidates = byId('relay-candidates');
     const status = byId('relay-status');
     if (!order || !candidates) return;
+    loading=true;updateSelection();
     order.replaceChildren(node('p', 'در حال دریافت مسیرهای سالم...', 'muted'));
     candidates.replaceChildren(node('p', 'در حال دریافت وضعیت Agentها...', 'muted'));
     try {
-      const result = await request('/api/fleet/relays');
+      const [result,installJobs] = await Promise.all([request('/api/fleet/relays'),request('/api/fleet/install/jobs').catch(()=>[])]);
       if(sequence!==loadSequence)return;
-      current = (result.nodes || []).filter(item=>item&&Number.isSafeInteger(Number(item.id)));
+      current = (result.nodes || []).filter(item=>item&&Number.isSafeInteger(Number(item.id))&&Number(item.id)>0);
+      jobs=new Map();for(const job of Array.isArray(installJobs)?installJobs:[]){const id=Number(job.server_id);if(!jobs.has(id))jobs.set(id,job);}
       byId('relay-strategy').value = result.policy || 'balanced';
       order.replaceChildren();
-      const pool = result.fallback_order || [];
+      const pool = result.fallback_order || [];activeRoutes=new Set(pool.map(item=>Number(item.id)));
       if (!pool.length) {
         order.append(node('p', 'فعلاً Agent پشتیبان واجد شرایط وجود ندارد. Agent باید TLS-enrolled باشد و heartbeat موفق پنج دقیقه اخیر داشته باشد.', 'muted'));
       }
@@ -40,41 +135,16 @@
         order.append(card);
       });
 
-      candidates.replaceChildren();
-      if (!current.length) candidates.append(node('p', 'سرور فعالی برای مدیریت Agent پیدا نشد.', 'muted'));
-      current.forEach(item => {
-        const card = node('article', null, 'relay-candidate');
-        const header = node('div', null, 'relay-candidate-head');
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox'; checkbox.className = 'relay-check'; checkbox.value = String(item.id);
-        checkbox.checked = !!(item.enabled && item.approved);
-        const canDisable = !!(item.enabled && item.approved);
-        checkbox.disabled = (!(item.tls_enrolled && item.token_configured) && !canDisable) || (!(item.owned_by_admin || item.owner_opted_in) && !canDisable);
-        checkbox.setAttribute('aria-label', `انتخاب Agent ${item.name || item.id}`);
-        header.append(checkbox, node('strong', item.name || `سرور #${item.id}`));
-        const region = node('span', locationName(item.location_type), 'relay-region');
-        header.append(region); card.append(header);
-        card.append(node('p', `#${item.id} · ${item.ip}:${item.port} · Agent port ${item.ws_port || '—'}`, 'muted'));
-        const actions=window.SonarAgentCards.attach(card,item);
-        const consentText=item.owned_by_admin?'متعلق به مدیر اصلی':item.owner_opted_in?'مالک برای اشتراک Agent رضایت داده':'نیازمند رضایت صریح مالک؛ فعلاً قابل تأیید نیست';
-        card.append(node('p',consentText,'muted'));
-        card.append(node('small',`اولویت: ${item.route_priority ?? 100} · ${item.enabled&&item.approved?'تأییدشده و فعال':'فعال نشده'} · ${item.relay_ready?'آماده‌سازی مسیر ثبت شده':'مسیر آماده نشده'}`));
-        if (item.enabled && item.approved) {
-          const priority = node('button', 'تنظیم اولویت');
-          priority.type = 'button';
-          priority.onclick = () => priorityDialog(item);
-          actions.append(priority);
-        }
-        candidates.append(card);
-      });
-      if (status) status.textContent = `${current.length} سرور فعال بررسی شد؛ ${pool.length} Agent اکنون برای مسیر جایگزین واجد شرایط است.`;
+      renderCards();
+      if (status) status.textContent = `${fa(current.length)} سرور ثبت‌شده · ${fa(pool.length)} مسیر جایگزین آماده`;
     } catch (error) {
       if(sequence!==loadSequence)return;
-      current=[];
+      current=[];activeRoutes.clear();jobs.clear();selected.clear();updateSelection();
+      byId('relay-summary')?.replaceChildren();
       order.replaceChildren(node('p', error.message, 'bad'));
       candidates.replaceChildren(node('p', error.message, 'bad'));
       if (status) status.textContent = 'دریافت اطلاعات بالانسر ناموفق بود.';
-    }
+    }finally{if(sequence===loadSequence){loading=false;updateSelection();}}
   }
 
   function dialog(title,description){
@@ -132,7 +202,9 @@
     const fresh=navigator.onLine!==false&&window.SonarAgentCards.fresh(card.dataset.probeAt);
     if(badge)badge.textContent=fresh?'فعال':'نیازمند تازه‌سازی';
     if(!fresh&&byId('relay-status'))byId('relay-status').textContent='وضعیت برخی مسیرها قدیمی یا مرورگر آفلاین است؛ وضعیت را تازه‌سازی کنید.';
-  }},15000);
+  }
+    for(const card of document.querySelectorAll('#relay-candidates .relay-candidate')){const item=current.find(row=>Number(row.id)===Number(card.dataset.agentId));if(!item)continue;const badge=card.querySelector('.relay-card-status .relay-state');if(badge){const [kind,label]=cardState(item);badge.dataset.status=kind;badge.textContent=label;}}
+  },15000);
 
   byId('relay-pool-refresh')?.addEventListener('click', load);
   byId('relay-version-check')?.addEventListener('click', async event => {
@@ -164,23 +236,15 @@
       toast('سیاست بالانسر ذخیره شد.');await load();return result;
     });}catch(error){toast(error.message);}
   });
-  byId('relay-approve-selected')?.addEventListener('click', async () => {
-    const ids = Array.from(document.querySelectorAll('#relay-candidates .relay-check:checked')).map(input => Number(input.value));
-    if (!ids.length) { toast('ابتدا Agentهای موردنظر را انتخاب کنید.'); return; }
-    if (!await window.SonarUI.confirm(`تأیید و فعال‌سازی ${ids.length} Agent انتخاب‌شده برای مسیرهای پشتیبان؟`)) return;
-    try {
-      await jsonPost('/api/fleet/approve', {server_ids: ids, enabled: true});
-      toast('تأیید ثبت شد؛ Agentها پس از heartbeat موفق وارد استخر می‌شوند.'); await load();
-    } catch (error) { toast(error.message); }
+  for(const id of ['relay-search','relay-region-filter','relay-state-filter'])
+    byId(id)?.addEventListener(id==='relay-search'?'input':'change',renderCards);
+  byId('relay-select-all')?.addEventListener('change',event=>{
+    for(const item of visible().filter(selectable))if(event.currentTarget.checked)selected.add(Number(item.id));else selected.delete(Number(item.id));
+    updateSelection();
   });
-  byId('relay-disable-selected')?.addEventListener('click', async () => {
-    const ids = Array.from(document.querySelectorAll('#relay-candidates .relay-check:checked')).map(input => Number(input.value));
-    if (!ids.length) { toast('ابتدا Agentهای موردنظر را انتخاب کنید.'); return; }
-    if (!await window.SonarUI.confirm(`مسیر جایگزین ${ids.length} Agent انتخاب‌شده غیرفعال شود؟ نصب Agent حذف نمی‌شود.`)) return;
-    try {
-      await jsonPost('/api/fleet/approve', {server_ids: ids, enabled: false});
-      toast('Agentهای انتخاب‌شده از استخر مسیرها خارج شدند.'); await load();
-    } catch (error) { toast(error.message); }
-  });
+  byId('relay-clear-selection')?.addEventListener('click',()=>{selected.clear();updateSelection();});
+  byId('relay-approve-selected')?.addEventListener('click',()=>applyAction('approve',chosen(canActivate)));
+  byId('relay-install-selected')?.addEventListener('click',()=>applyAction('install',chosen(canInstall)));
+  byId('relay-disable-selected')?.addEventListener('click',()=>applyAction('disable',chosen(canDisable)));
   window.SonarBalancer = {load};
 })();

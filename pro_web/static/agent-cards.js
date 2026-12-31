@@ -24,13 +24,13 @@
    ['CPU',healthy?metric(item.cpu_pct??item.cpu,100,'٪'):'—'],['نسخه Agent',versionText]];
   for(const [title,value]of fields){const cell=node('div');cell.append(node('dt',title),node('dd',value));host.append(cell);}
  }
- function attach(card,item){
+ function attach(card,item,options={}){
   card.dataset.agentId=String(item.id);card.classList.add('agent-card');
-  card.append(node('p',`شناسه Agent: ${item.id} · منطقه: ${item.location_type==='ir'?'ایران':item.location_type==='ext'?'خارج':'نامشخص'}`,'muted'));
+  if(options.showIdentity!==false)card.append(node('p',`شناسه Agent: ${item.id} · منطقه: ${item.location_type==='ir'?'ایران':item.location_type==='ext'?'خارج':'نامشخص'}`,'muted'));
   const host=node('dl',null,'agent-evidence');card.append(host);evidence(item,host);cards.add({card,item,host});
   const actions=node('div',null,'agent-card-actions');
   if(item.owned_by_admin||item.owned_by_workspace){const details=node('button','جزئیات و رفع مشکل');details.type='button';details.onclick=()=>window.SonarConsole?.openDetails('server',Number(item.id));actions.append(details);}
-  else actions.append(node('p','برای رفع مشکل با مالک Agent هماهنگ کنید.','muted'));
+  else if(options.showOwnerHint!==false)actions.append(node('p','برای رفع مشکل با مالک Agent هماهنگ کنید.','muted'));
   card.append(actions);return actions;
  }
  function refresh(){for(const entry of cards){if(!entry.card.isConnected){cards.delete(entry);continue;}evidence(entry.item,entry.host);}}

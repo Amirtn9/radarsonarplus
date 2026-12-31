@@ -34,6 +34,20 @@ function launch(uid=901){
   const consent=page.locator('#relay-candidates .agent-card').filter({hasText:'Relay Consent'});
   assert.equal(await consent.locator('.relay-check').isDisabled(),true);
   assert.equal(await consent.getByRole('button',{name:'جزئیات و رفع مشکل'}).count(),0);
+  // Checkboxes select actions, not active status; filter clears hidden selections.
+  assert.equal(await alpha.locator('.relay-check').isChecked(),false);
+  await alpha.locator('.relay-check').check();
+  assert.equal(await page.locator('#relay-disable-selected').isEnabled(),true);
+  await page.locator('#relay-search').fill('Relay Beta');
+  assert.equal(await page.locator('#relay-candidates .relay-candidate').count(),1);
+  await page.locator('#relay-search').fill('');
+  assert.equal(await alpha.locator('.relay-check').isChecked(),false);
+  assert.equal(await page.locator('#relay-disable-selected').isDisabled(),true);
+  await page.locator('#relay-state-filter').selectOption('restricted');
+  await consent.waitFor();
+  assert.equal(await alpha.count(),0);
+  await page.locator('#relay-state-filter').selectOption('all');
+  await alpha.waitFor();
   await page.locator('#relay-version-check').click();
   await alpha.getByText(/مطابق نسخه مرکزی/).waitFor();
   assert.ok(!(await stale.locator('.agent-evidence').innerText()).includes('مطابق نسخه مرکزی'));
@@ -89,6 +103,8 @@ function launch(uid=901){
   for(const theme of ['dark','light'])for(const width of [320,390,820,1440]){
    await page.setViewportSize({width,height:1000});await page.evaluate(theme=>SonarTheme.set(theme),theme);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
+   assert.ok(await page.locator('#relay-candidates .relay-candidate').evaluateAll(cards=>cards.every(card=>card.scrollWidth<=card.clientWidth+1)));
+   if(width>=820)assert.ok(await alpha.evaluate(card=>card.getBoundingClientRect().width>=300));
    assert.ok(await page.locator('.route-primary>div:nth-child(2)').evaluate(el=>el.getBoundingClientRect().width>=110));
    assert.ok(await alpha.evaluate(card=>{
     const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');

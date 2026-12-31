@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
 
-from monitor_fleet import (offer, approve, policy, set_policy, record_probe, choose,
+from monitor_fleet import (offer, approve_many, policy, set_policy, record_probe, choose,
                            queue_installs, valid_agent_stats, available_relay_nodes, available_workspace_nodes)
 
 class PoolOffer(BaseModel):
@@ -115,6 +115,19 @@ def make_router(store,actor,guarded,admin_id):
             rows=store.db.execute("""SELECT id,name,ip,ws_port,location_type,last_agent_status,port
                  FROM servers WHERE is_active=1 AND owner_id=%s AND location_type IN ('ir','ext')
                  ORDER BY CASE WHEN location_type='ir' THEN 0 ELSE 1 END,id LIMIT 500""",(int(admin_id),),fetch='all')
+            return [dict(row) for row in rows]
+        return await guarded(read)
+
+    @r.get('/share-candidates')
+    async def share_candidates(uid:int=Depends(actor)):
+        def read():
+            rows=store.db.execute("""SELECT s.id,s.name,s.location_type,
+                EXISTS(SELECT 1 FROM monitor_fleet_nodes f WHERE f.server_id=s.id
+                     AND f.offered_by=s.owner_id AND f.admin_only=FALSE) AS offered,
+                COALESCE(f.enabled,FALSE) AND f.approved_by IS NOT NULL AS approved
+                FROM servers s LEFT JOIN monitor_fleet_nodes f ON f.server_id=s.id
+                WHERE s.owner_id=%s AND s.is_active=1 AND s.location_type IN ('ir','ext')
+                ORDER BY s.name,s.id""",(int(uid),),fetch='all')
             return [dict(row) for row in rows]
         return await guarded(read)
 
@@ -229,11 +242,9 @@ def make_router(store,actor,guarded,admin_id):
     @r.post('/approve')
     async def approval(data:PoolApproval,uid:int=Depends(actor)):
         ensure_admin(uid)
-        # Partial failure is reported; no unauthorised other-tenant reads.
-        def apply():
-            for sid in set(data.server_ids):approve(store.db,uid,sid,data.enabled)
-        await guarded(apply)
-        return {'ok':True,'count':len(set(data.server_ids))}
+        # One transaction: any ineligible or unauthorized ID rolls back the whole selection.
+        count=await guarded(approve_many,store.db,uid,data.server_ids,data.enabled)
+        return {'ok':True,'count':count}
 
     @r.post('/policy')
     async def policy_update(data:PoolPolicy,uid:int=Depends(actor)):

@@ -21,7 +21,7 @@ function launch(uid){const d={auth_date:String(Math.floor(Date.now()/1000)),user
    const css=getComputedStyle(document.documentElement),background=light(css.getPropertyValue('--bg'));
    return ['--text','--sub'].map(key=>{const foreground=light(css.getPropertyValue(key));return (Math.max(foreground,background)+.05)/(Math.min(foreground,background)+.05);});
   });assert.ok(ratios.every(r=>r>=4.5),`${theme} text contrast: ${ratios}`);}
- assert.equal(heavy.filter(x=>x.endsWith('/enterprise.js')).length,1);assert.equal(heavy.filter(x=>x.endsWith('/balancer.js')).length,1);
+ assert.equal(heavy.filter(x=>x.endsWith('/enterprise.js')).length,1);assert.equal(heavy.filter(x=>new URL(x).pathname.endsWith('/balancer.js')).length,1);
  await page.evaluate(()=>tabClick('servers'));await page.waitForFunction(()=>document.getElementById('list-content').getAttribute('aria-busy')!=='true');await page.locator('#search').fill('آزمایشی');await page.waitForFunction(()=>state.search==='آزمایشی'&&pendingReads.size===0);await page.evaluate(()=>tabClick('configs'));await page.waitForFunction(()=>pendingReads.size===0);await page.evaluate(()=>tabClick('servers'));assert.equal(await page.locator('#search').inputValue(),'آزمایشی');await page.locator('#refresh').click();assert.equal(await page.locator('#search').inputValue(),'آزمایشی');
  const canceled=await page.evaluate(async()=>{const answer=window.SonarUI.confirm('این تأیید نباید پس از جابه‌جایی باقی بماند.');await new Promise(r=>requestAnimationFrame(r));tabClick('overview');return await answer;});assert.equal(canceled,false);
  // Concurrent readers share one transport and independently consume cloned bodies.

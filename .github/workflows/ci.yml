@@ -98,6 +98,8 @@ jobs:
         run: |
           python scripts/check_release.py
           python scripts/update_project_structure.py --check
+      - name: Relay inventory selection regression
+        run: node --test tests/test_relay_selection_6919.cjs
       - name: Regression tests with real PostgreSQL and Xray
         run: python -m pytest -q --disable-warnings --junitxml="$RUNNER_TEMP/pytest.xml"
       - name: Publish regression failure diagnostics

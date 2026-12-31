@@ -121,7 +121,7 @@ def admin_main_kb():
         [InlineKeyboardButton("🔐 کلیدهای API اعتبار IP", callback_data='v6_ip_keys')],
         [InlineKeyboardButton("📡 تنظیمات مانیتورینگ تانل", callback_data='monitor_settings_panel')],
         [InlineKeyboardButton("🛠 تنظیمات و وضعیت ایجنت‌ها", callback_data='admin_agent_dashboard')],
-        [InlineKeyboardButton("🏢 مدیریت سازمانی 6.9.18", callback_data='admin_enterprise_dashboard')],
+        [InlineKeyboardButton("🏢 مدیریت سازمانی 6.9.19", callback_data='admin_enterprise_dashboard')],
         [InlineKeyboardButton("📋 عملیات سازمانی", callback_data='admin_enterprise_operations'),
          InlineKeyboardButton("🚀 انتشار Agent", callback_data='admin_enterprise_rollouts')],
         [InlineKeyboardButton("🔙 بازگشت", callback_data='v6_return')]
