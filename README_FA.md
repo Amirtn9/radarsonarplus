@@ -1,6 +1,6 @@
-> نسخه جاری **۶.۹.۱۲** (`6.9.12`): [اعتبار IP، پینگ معتبر و گزارش دوره‌ای](docs/RELEASE_6_9_12_FA.md).
+> نسخه جاری **۶.۹.۱۳** (`6.9.13`): [تعمیر نصب Agent، Python 3.14 و TLS](docs/RELEASE_6_9_13_FA.md).
 
-# SONAR RADAR PRO 6.9.12 — رابط یکپارچه وب و Mini App
+# SONAR RADAR PRO 6.9.13 — رابط یکپارچه وب و Mini App
 
 این بسته، نسخه بازطراحی‌شده رابط پنل وب و Telegram Mini App پروژه SONAR RADAR PRO است. رابط جدید از یک پوسته، یک Design System و همان API احراز هویت‌شده استفاده می‌کند؛ برای وب دسکتاپ و Telegram WebView دو نسخه مستقل ساخته نشده است.
 

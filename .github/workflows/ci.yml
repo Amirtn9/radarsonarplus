@@ -8,6 +8,33 @@ permissions:
   contents: read
 
 jobs:
+  agent-python-314:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Resolve real Agent binary wheels for both supported architectures
+        run: |
+          python - <<'PY_AGENT'
+          import os
+          from pathlib import Path
+          from agent_bootstrap import make_wheelhouse, target_from_json
+          root=Path(os.environ['RUNNER_TEMP'])/'agent-wheels'
+          for arch in ('x86_64','aarch64'):
+              target=target_from_json({'system':'Linux','pkg':'apt','libc':'glibc',
+                     'arch':arch,'python':[3,14],'free':1024**3,'os_id':'ubuntu'})
+              result=make_wheelhouse(target,root/arch)
+              assert len(result['wheels']) >= 3
+          PY_AGENT
+      - name: Install verified Agent dependencies and exercise authenticated WSS
+        run: |
+          folder="$RUNNER_TEMP/agent-wheels/x86_64"
+          python -m pip install --no-index --require-hashes --find-links "$folder" -r "$folder/requirements.lock"
+          python -m pip check
+          python -m unittest discover -s tests -p test_agent_repair_6913.py -v
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -1,3 +1,11 @@
+# RadarSonarPlus 6.9.13 — Agent bootstrap and TLS repair (2026-12-31)
+
+- Support standard CPython 3.14 Agent targets with compatible binary wheel pins; retain previous dependency pins for 3.9–3.13 and verify staged interpreter.
+- Distinguish invalid probe response, unsupported target, disk pressure, and SSH transport failure.
+- Correct fresh/invalid TLS identity creation under strict bash; reuse valid host-matched key/cert and reject symlinks.
+- Restore previous virtual environment after activation error; use central service interpreter to build wheel packages.
+- Replace stale 6.9.10 commit pins in installation guide with explicit reviewed-commit placeholders. Add Python 3.14 wheel/real WSS CI.
+
 # RadarSonarPlus 6.9.12 — IP reputation and accurate external diagnostics (2026-12-31)
 
 - ProxyCheck.io v3 IP risk lookup and optional IPQualityScore fraud score in Telegram, web and Mini App; real provider metadata, no invented risk scores.

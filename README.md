@@ -1,4 +1,4 @@
-> نسخه جاری **۶.۹.۱۲** (`6.9.12`): [اعتبار IP، پینگ معتبر و گزارش دوره‌ای](docs/RELEASE_6_9_12_FA.md).
+> نسخه جاری **۶.۹.۱۳** (`6.9.13`): [تعمیر نصب Agent، Python 3.14 و TLS](docs/RELEASE_6_9_13_FA.md).
 > بازبینی تکمیلی: [اصلاحات اتصال، احراز هویت، سهمیه‌ها و صفحه‌بندی؛ نتیجه تست‌ها](docs/FINAL_VALIDATION_FA.md).
 > ارتقای مرحله‌ای پنل: [موارد انجام‌شده و فهرست ادامه کار](docs/PRODUCT_UX_ROADMAP_FA.md).
 
@@ -15,7 +15,7 @@
 
 **SONAR RADAR PRO** یک سامانه مدیریت زیرساخت است که مدیریت سرورها، Agentهای راه دور، منابع اتصال، مانیتورهای سرویس و رخدادهای عملیاتی را از طریق ربات تلگرام و پنل وب فراهم می‌کند. پنل و ربات از منطق برنامه و پایگاه داده مشترک استفاده می‌کنند.
 
-نسخه فعلی `6.9.12` در `VERSION` ثبت شده است. وضعیت پروژه همچنان Release Candidate است؛ بنابراین پیش از استفاده عملیاتی، نصب، مهاجرت دیتابیس، بازیابی بکاپ و مسیرهای واقعی SSH/WSS/TLS را در محیط آزمایشی بررسی کنید.
+نسخه فعلی `6.9.13` در `VERSION` ثبت شده است. وضعیت پروژه همچنان Release Candidate است؛ بنابراین پیش از استفاده عملیاتی، نصب، مهاجرت دیتابیس، بازیابی بکاپ و مسیرهای واقعی SSH/WSS/TLS را در محیط آزمایشی بررسی کنید.
 
 **مخزن رسمی:** [github.com/Amirtn9/radarsonarplus](https://github.com/Amirtn9/radarsonarplus)
 
@@ -28,7 +28,7 @@
 - **مانیتورینگ:** پایش HTTP(S)/TCP، تاریخچه رخدادها و اعلان‌های مرتبط.
 - **کانفیگ و اشتراک:** مدیریت منابع پشتیبانی‌شده و نمایش نتیجه آزمون بر اساس داده ثبت‌شده.
 - **پنل وب و Mini App:** داشبورد، جزئیات سرور، عملیات مدیریتی، ترمینال SSH، استخر Agent و بالانسر مسیرها.
-- **رابط یکپارچه 6.9.12:** پوسته مشترک وب و Telegram Mini App با طراحی Apple-inspired، پوسته روشن/تاریک، ناوبری موبایل، Safe Area، فیلترهای واقعی علاقه‌مندی و رخدادها و نمایش وضعیت صف اعلان‌ها.
+- **رابط یکپارچه 6.9.13:** پوسته مشترک وب و Telegram Mini App با طراحی Apple-inspired، پوسته روشن/تاریک، ناوبری موبایل، Safe Area، فیلترهای واقعی علاقه‌مندی و رخدادها و نمایش وضعیت صف اعلان‌ها.
 - **عملیات سازمانی:** صف عملیات، سلامت، گزارش‌ها، Backup، Webhook و انتشار تدریجی Agent؛ جزئیات به پیکربندی و کلیدهای سمت سرور وابسته است.
 - **عیب‌یابی:** بررسی نصب، لاگ‌ها، بسته پشتیبانی و ابزارهای Backup/Restore.
 
@@ -89,7 +89,7 @@ sudo -n id -u
 
 ### روش پیشنهادی: دریافت کامل مخزن
 
-مخزن را با کاربر عادی دریافت کنید؛ فقط نصب و تغییر سرویس‌های سیستم را با `sudo` اجرا کنید.
+مخزن را با کاربر عادی دریافت کنید؛ فقط نصب و تغییر سرویس‌های سیستم را با `sudo` اجرا کنید. جای‌نگهدارندهٔ SHA را با شناسهٔ کامل Commit تأییدشده از [تاریخچهٔ main](https://github.com/Amirtn9/radarsonarplus/commits/main/) جایگزین کنید.
 
 ```bash
 sudo apt-get update
@@ -98,7 +98,8 @@ sudo apt-get install -y git ca-certificates
 git clone https://github.com/Amirtn9/radarsonarplus.git
 cd radarsonarplus
 
-APPROVED_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
+APPROVED_COMMIT='REPLACE_WITH_VERIFIED_40_HEX_COMMIT'
+[[ "$APPROVED_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
@@ -115,10 +116,11 @@ sudo bash install.sh
 
 ### روش Bootstrap با دریافت فقط install.sh
 
-اسکریپت مستقل فقط در صورت دریافت SHA چهل‌رقمیِ تأییدشده اجازه دریافت سورس را می‌دهد؛ شاخه شناور `main` به‌صورت پیش‌فرض پذیرفته نمی‌شود:
+اسکریپت مستقل فقط در صورت دریافت SHA چهل‌رقمیِ تأییدشده اجازه دریافت سورس را می‌دهد؛ شاخه شناور `main` به‌صورت پیش‌فرض پذیرفته نمی‌شود. جای‌نگهدارنده را با SHA کامل Commit تأییدشده جایگزین کنید:
 
 ```bash
-SONAR_RELEASE_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
+SONAR_RELEASE_COMMIT='REPLACE_WITH_VERIFIED_40_HEX_COMMIT'
+[[ "$SONAR_RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
 wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
 sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --install
 ```
@@ -172,10 +174,13 @@ bash install.sh --help
 
 ### بروزرسانی
 
-برای ارتقای نصب موجود به نسخهٔ فعلی، این سه خط را با هم اجرا کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید.
+**مهم:** SHA قدیمی را دوباره استفاده نکنید. از [تاریخچهٔ شاخه main](https://github.com/Amirtn9/radarsonarplus/commits/main/) شناسهٔ کامل چهل‌رقمی Commit مورد تأیید را بردارید، فایل VERSION همان Commit را بررسی کنید و جایگزین `REPLACE_WITH_VERIFIED_40_HEX_COMMIT` کنید. یک README نمی‌تواند SHA کامیتی را که خودش جزئی از آن است از پیش درج کند؛ به همین دلیل SHA ثابتِ نسخهٔ قبلی در این راهنما وجود ندارد.
+
+برای ارتقای نصب موجود به نسخهٔ تأییدشده، پس از جایگزینی مقدار، خطوط زیر را اجرا کنید. اگر در ترمینال `root` هستید، می‌توانید `sudo` را حذف کنید.
 
 ```bash
-SONAR_RELEASE_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
+SONAR_RELEASE_COMMIT='REPLACE_WITH_VERIFIED_40_HEX_COMMIT'
+[[ "$SONAR_RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
 wget -O sonar-install.sh "https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh" &&
 sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --update
 ```
@@ -183,7 +188,8 @@ sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --up
 اگر مخزن را قبلاً Clone کرده‌اید، از پوشهٔ آن در خارج از مسیر نصب زنده (`/opt/radar-sonar`) اجرا کنید:
 
 ```bash
-APPROVED_COMMIT='a5233ce0c7856c136c05b4274af5f053d3f3ca34'
+APPROVED_COMMIT='REPLACE_WITH_VERIFIED_40_HEX_COMMIT'
+[[ "$APPROVED_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
 git fetch --no-tags origin "$APPROVED_COMMIT" &&
 git checkout --detach "$APPROVED_COMMIT" &&
 bash install.sh --check &&
@@ -252,7 +258,7 @@ python3 -m pytest -q
 - [گزارش وضعیت اصلاح ممیزی](docs/SECURITY_REMEDIATION_6_9_2_FA.md)
 - [مهاجرت نسخه‌دار دیتابیس](docs/SCHEMA_MIGRATIONS_FA.md)
 - [احراز هویت SSH با کلید خصوصی](docs/SSH_KEY_AUTH_FA.md)
-- [راهنمای Enterprise 6.9.12](docs/ENTERPRISE_6_9_RUNBOOK_FA.md)
+- [راهنمای Enterprise 6.9.13](docs/ENTERPRISE_6_9_RUNBOOK_FA.md)
 - [بازیابی نصب](docs/INSTALL_RECOVERY_FA.md)
 - [بازیابی خطای Startup](docs/STARTUP_RECOVERY_6_9_FA.md)
 - [نکات ارتقا](docs/operations/UPGRADE_NOTES_FA.md)

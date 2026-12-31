@@ -15,7 +15,9 @@ def test_canonical_repo_in_installer():
 
 def test_readme_bootstrap_requires_a_pinned_commit():
     assert 'https://raw.githubusercontent.com/Amirtn9/radarsonarplus/${SONAR_RELEASE_COMMIT}/install.sh' in README
-    assert re.search(r"SONAR_RELEASE_COMMIT='[0-9a-f]{40}'", README)
+    assert "SONAR_RELEASE_COMMIT='REPLACE_WITH_VERIFIED_40_HEX_COMMIT'" in README
+    assert not re.search(r"SONAR_RELEASE_COMMIT='[0-9a-f]{40}'", README)
+    assert '[[ "$SONAR_RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]' in README
     assert 'wget -O sonar-install.sh' in README
     assert 'sudo env SONAR_RELEASE_COMMIT="$SONAR_RELEASE_COMMIT" bash sonar-install.sh --install' in README
     assert '/main/install.sh' not in README
@@ -37,7 +39,7 @@ def test_one_choice_installs_panel_and_bot():
 
 def test_version_matches():
     v = (ROOT / 'VERSION').read_text().strip()
-    assert v == '6.9.12'
+    assert v == '6.9.13'
     assert v in (ROOT / 'settings.py').read_text()
 
 

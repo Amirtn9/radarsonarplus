@@ -29,6 +29,47 @@ def privileged_script(command):
 
 
 
+def agent_tls_setup(host):
+    """Create/repair a pinned self-signed Agent identity without weakening TLS.
+
+    A fresh install has no key/cert. Under the privileged runner's set -e and
+    pipefail, a failing openssl probe must be a conditional, not an assignment
+    that aborts the script before the certificate can be generated.
+    """
+    try:
+        ipaddress.ip_address(host)
+        san, check = f'IP:{host}', '-checkip'
+    except ValueError:
+        san, check = f'DNS:{host}', '-checkhost'
+    return f'''umask 077
+if [ -L /etc/sonar-agent ]; then echo REFUSING_SYMLINKED_TLS_DIRECTORY >&2; exit 1; fi
+install -d -m 0750 -o root -g sonar-agent /etc/sonar-agent
+if [ -L /etc/sonar-agent/tls.key ] || [ -L /etc/sonar-agent/tls.crt ]; then
+  echo REFUSING_SYMLINKED_TLS_IDENTITY >&2; exit 1
+fi
+if [ -s /etc/sonar-agent/tls.key ] && [ -s /etc/sonar-agent/tls.crt ] &&
+   cert_pub=$(openssl x509 -in /etc/sonar-agent/tls.crt -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{{print $1}}') &&
+   key_pub=$(openssl pkey -in /etc/sonar-agent/tls.key -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{{print $1}}') &&
+   [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ] &&
+   openssl x509 -in /etc/sonar-agent/tls.crt -noout -checkend 604800 >/dev/null 2>&1 &&
+   openssl x509 -in /etc/sonar-agent/tls.crt -noout {check} {shlex.quote(host)} >/dev/null 2>&1; then
+  echo SONAR_TLS_REUSED
+else
+  stage=$(mktemp -d /etc/sonar-agent/.identity.XXXXXXXX)
+  trap 'rm -rf -- "$stage"' EXIT
+  openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 -subj '/CN=sonar-agent' -addext {shlex.quote('subjectAltName='+san)} -keyout "$stage/tls.key" -out "$stage/tls.crt" >/dev/null 2>&1
+  openssl x509 -in "$stage/tls.crt" -noout {check} {shlex.quote(host)} >/dev/null
+  chown root:sonar-agent "$stage/tls.key" "$stage/tls.crt"
+  chmod 0640 "$stage/tls.key" "$stage/tls.crt"
+  mv -f -- "$stage/tls.key" /etc/sonar-agent/tls.key
+  mv -f -- "$stage/tls.crt" /etc/sonar-agent/tls.crt
+  echo SONAR_TLS_CREATED
+fi
+chown root:sonar-agent /etc/sonar-agent/tls.key /etc/sonar-agent/tls.crt
+chmod 0640 /etc/sonar-agent/tls.key /etc/sonar-agent/tls.crt
+'''
+
+
 def agent_port_preflight(run, ws_port):
     """Fail closed on occupied ports not owned by the managed sonar-agent unit.
 
@@ -179,6 +220,8 @@ def _deploy(monitor, db, ip, port, user, password, ws_port, progress=None, agent
         if previous_venv:
             rollback_venv(run, previous_venv, progress)
         log.warning('Agent installation failed: %s',message.split(':',1)[0])
+        if message.startswith(('PREFLIGHT_INVALID:', 'UNSUPPORTED_TARGET:', 'DISK_SPACE_LOW:')):
+            log.warning('Agent target preflight: %s', message[:190])
         _emit(progress, 'failed', message[:180])
         return False, message
 
@@ -223,8 +266,16 @@ def _deploy(monitor, db, ip, port, user, password, ws_port, progress=None, agent
         else:
             previous_venv = install_agent_dependencies(run, ip, port, user, password, progress)
     except Exception as exc:
-        # No TLS or WSS state was changed; keep the pre-existing service available.
-        return fail(str(exc)[:350])
+        # Target probe failures occur before dependency staging or identity
+        # changes. Do not restart a working Agent/relay to roll back nothing.
+        detail = str(exc)[:350]
+        if detail.startswith(('PREFLIGHT_INVALID:', 'PREFLIGHT_FAILED:', 'UNSUPPORTED_TARGET:', 'DISK_SPACE_LOW:')):
+            try:
+                run('rm -rf -- '+shlex.quote(backup_path),35)
+            except Exception:
+                pass
+            backup_path = None
+        return fail(detail)
     _emit(progress, 'upload_agent', 'انتقال فایل‌های Agent روی SSH')
     # Upload as small SFTP chunks using an independently verified SSH host key.
     # Never embed the entire agent source in a single bash -c argument.
@@ -284,20 +335,7 @@ def _deploy(monitor, db, ip, port, user, password, ws_port, progress=None, agent
             ssh.close()
     ok, out = run('id -u sonar-agent >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/sonar-agent --shell /usr/sbin/nologin sonar-agent; install -d -m 0750 -o sonar-agent -g sonar-agent /var/lib/sonar-agent; chmod -R a+rX /opt/sonar-agent-venv',75)
     if not ok:return fail('AGENT_ACCOUNT_FAILED: '+str(out)[-250:])
-    try:
-        ipaddress.ip_address(ip)
-        san, check = f'IP:{ip}', '-checkip'
-    except ValueError:
-        san, check = f'DNS:{ip}', '-checkhost'
-    cert_setup = f'''install -d -m 0750 -o root -g sonar-agent /etc/sonar-agent
-cert_pub=$(openssl x509 -in /etc/sonar-agent/tls.crt -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{{print $1}}')
-key_pub=$(openssl pkey -in /etc/sonar-agent/tls.key -pubout -outform DER 2>/dev/null | sha256sum | awk '{{print $1}}')
-if ! openssl x509 -in /etc/sonar-agent/tls.crt -noout -checkend 604800 >/dev/null 2>&1 || ! openssl x509 -in /etc/sonar-agent/tls.crt -noout {check} {shlex.quote(ip)} >/dev/null 2>&1 || [ ! -s /etc/sonar-agent/tls.key ] || [ -z "$cert_pub" ] || [ "$cert_pub" != "$key_pub" ]; then
-openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 -subj '/CN=sonar-agent' -addext {shlex.quote('subjectAltName='+san)} -keyout /etc/sonar-agent/tls.key -out /etc/sonar-agent/tls.crt >/dev/null 2>&1
-fi
-chown root:sonar-agent /etc/sonar-agent/tls.key /etc/sonar-agent/tls.crt
-chmod 0640 /etc/sonar-agent/tls.key /etc/sonar-agent/tls.crt
-'''
+    cert_setup = agent_tls_setup(ip)
     _emit(progress, 'tls', 'بررسی گواهی TLS اختصاصی Agent')
     ok, out = run(cert_setup, 90)
     if not ok:

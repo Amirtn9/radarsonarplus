@@ -14,12 +14,20 @@ import re
 import secrets
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 
+# Preserve the old runtime for existing supported targets. Python 3.14 needs
+# newer binary wheels and a websocket release tested on that interpreter.
 REQUIREMENTS = ('websockets==13.1', 'psutil==6.1.1', 'PyYAML==6.0.2')
+REQUIREMENTS_314 = ('websockets==16.1.1', 'psutil==7.2.2', 'PyYAML==6.0.3')
+
+
+def requirements_for_target(target):
+    return REQUIREMENTS_314 if target['py'] == '3.14' else REQUIREMENTS
 MIN_DISK_BYTES = 350 * 1024 * 1024
 ALLOWED_ARCH = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}
 
@@ -33,29 +41,43 @@ def _emit(progress, stage, details=''):
 
 def target_from_json(value):
     """Fail closed on cross-platform/cross-ABI package confusion."""
+    if not isinstance(value, dict):
+        raise ValueError('PREFLIGHT_INVALID: expected a JSON object')
     arch = ALLOWED_ARCH.get(str(value.get('arch', '')).lower())
     py = value.get('python')
+    if not isinstance(py, list) or len(py) != 2 or any(type(v) is not int for v in py):
+        raise ValueError('PREFLIGHT_INVALID: missing or invalid Python version')
     if (value.get('system') != 'Linux' or value.get('pkg') != 'apt' or
         value.get('libc') != 'glibc' or arch is None or
-        not isinstance(py, list) or len(py) < 2 or py[0] != 3 or
-        not 9 <= py[1] <= 13):
-        raise ValueError('UNSUPPORTED_TARGET: requires Debian/Ubuntu glibc Linux, Python 3.9–3.13, amd64/arm64')
-    if int(value.get('free', 0)) < MIN_DISK_BYTES:
+        value.get('implementation', 'cpython') != 'cpython' or value.get('free_threaded', False) is not False or
+        py[0] != 3 or not 9 <= py[1] <= 14):
+        # Do not expose arbitrary remote stdout; only validated version numbers.
+        version = f'{py[0]}.{py[1]}' if all(0<=v<=999 for v in py) else 'unknown'
+        raise ValueError(f'UNSUPPORTED_TARGET: target Python {version}; requires Debian/Ubuntu glibc Linux, standard CPython 3.9–3.14, amd64/arm64')
+    free = value.get('free')
+    if type(free) is not int or free < 0:
+        raise ValueError('PREFLIGHT_INVALID: missing or invalid disk capacity')
+    if free < MIN_DISK_BYTES:
         raise ValueError('DISK_SPACE_LOW: at least 350 MiB free required')
-    return {'arch':arch,'py':f'{py[0]}.{py[1]}', 'abi':f'cp{py[0]}{py[1]}',
-            'platform':f'manylinux2014_{arch}', 'os_id': str(value.get('os_id', ''))}
+    return {'arch':arch,'py':f'{py[0]}.{py[1]}','abi':f'cp{py[0]}{py[1]}',
+            'platform':f'manylinux2014_{arch}', 'os_id': str(value.get('os_id', ''))[:80]}
 
 # The preflight deliberately uses the existing Python interpreter; apt is handled separately.
 PREFLIGHT = '''python3 - <<'SONAR_PROBE'
-import json,os,platform,sys
+import json,os,platform,sys,sysconfig
 osr={}
 try:
  for line in open('/etc/os-release'):
   k,_,v=line.partition('=');osr[k]=v.strip().strip('"')
 except OSError:pass
 s=os.statvfs('/opt')
+libc=platform.libc_ver()[0]
+try:
+ if os.confstr('CS_GNU_LIBC_VERSION').startswith('glibc '):libc='glibc'
+except (AttributeError,ValueError,OSError):pass
 print('SONAR_PROBE='+json.dumps({'system':platform.system(),'arch':platform.machine(),
- 'libc':platform.libc_ver()[0], 'python':list(sys.version_info[:2]),
+ 'libc':libc, 'python':list(sys.version_info[:2]),
+ 'implementation':sys.implementation.name,'free_threaded':bool(sysconfig.get_config_var('Py_GIL_DISABLED')),
  'pkg':'apt' if os.path.exists('/usr/bin/apt-get') else 'none',
  'free':s.f_bavail*s.f_frsize,'os_id':osr.get('ID','')}))
 SONAR_PROBE'''
@@ -66,11 +88,16 @@ def probe(run, progress=None):
     if not ok and _is_ssh_transport_failure(ok, out):
         raise RuntimeError('SSH_TRANSPORT_UNAVAILABLE: مسیر SSH/Agent هنگام بررسی اولیه مقصد در دسترس نبود. ' + str(out)[-170:])
     if not ok: raise RuntimeError('PREFLIGHT_FAILED: Python 3 or SSH/sudo unavailable: ' + str(out)[-170:])
+    rows = [line.strip().partition('=')[2] for line in str(out).splitlines()
+            if line.strip().startswith('SONAR_PROBE=')]
+    if len(rows) != 1:
+        raise ValueError('PREFLIGHT_INVALID: missing or ambiguous SONAR_PROBE marker')
     try:
-        raw = next(line.partition('=')[2] for line in str(out).splitlines() if line.startswith('SONAR_PROBE='))
-        return target_from_json(json.loads(raw))
-    except (StopIteration, ValueError, TypeError, KeyError) as exc:
-        raise ValueError('PREFLIGHT_INVALID: unsupported or incomplete target environment') from exc
+        value = json.loads(rows[0])
+    except (ValueError,TypeError):
+        raise ValueError('PREFLIGHT_INVALID: remote probe returned invalid JSON') from None
+    # Preserve UNSUPPORTED_TARGET/DISK_SPACE_LOW instead of hiding all failures.
+    return target_from_json(value)
 
 def _venv_preflight(run, timeout=35):
     """Create a throw-away venv and verify its pip; --help alone is insufficient."""
@@ -297,11 +324,11 @@ def make_wheelhouse(target, dest, timeout=170):
     pip resolves recursive dependencies for target Python/ABI, fail closed on failure.
     """
     dest=Path(dest);dest.mkdir(parents=True,exist_ok=True)
-    cmd=[os.environ.get('SONAR_BOOTSTRAP_PYTHON', 'python3'), '-m','pip','download',
+    cmd=[os.environ.get('SONAR_BOOTSTRAP_PYTHON', sys.executable), '-m','pip','download',
          '--disable-pip-version-check','--only-binary=:all:',
          '--platform',target['platform'],'--python-version',target['py'],
          '--implementation','cp','--abi',target['abi'],
-         '--timeout','15','--retries','2','--dest',str(dest),*REQUIREMENTS]
+         '--timeout','15','--retries','2','--dest',str(dest),*requirements_for_target(target)]
     try:
         p=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                          text=True,timeout=timeout,check=False)
@@ -335,7 +362,7 @@ def cached_wheelhouse(target, dest):
     cache.mkdir(parents=True,exist_ok=True,mode=0o700)
     if cache.is_symlink():raise RuntimeError('UNTRUSTED_WHEEL_CACHE')
     os.chmod(cache,0o700)
-    cache_key=sha256(json.dumps({'target':target,'pins':REQUIREMENTS},sort_keys=True).encode())[:24]
+    cache_key=sha256(json.dumps({'target':target,'pins':requirements_for_target(target)},sort_keys=True).encode())[:24]
     folder=cache/cache_key
     lock_fd=os.open(str(cache/'.cache.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     with os.fdopen(lock_fd,'w') as lock:
@@ -485,7 +512,8 @@ def install_agent_dependencies(run, host, port, username, password, progress=Non
     create_venv = ('PYBIN=$(command -v ' + shlex.quote(exact_python) + ' || command -v python3); '
                    'rm -rf -- ' + staged_q + '; '
                    '"$PYBIN" -m venv ' + staged_q + ' && test -x ' + shlex.quote(staged + '/bin/python') +
-                   ' && ' + shlex.quote(staged + '/bin/python') + ' -m pip --version')
+                   ' && ' + shlex.quote(staged + '/bin/python') + ' -m pip --version && ' +
+                   shlex.quote(staged + '/bin/python') + ' -c ' + shlex.quote('import sys; assert sys.version_info[:2] == ' + repr(tuple(map(int,target['py'].split('.'))))))
     ok, out = run(create_venv, 90)
     if not ok and 'SUDO_REQUIRED' in str(out):
         raise RuntimeError('SUDO_REQUIRED: SSH account must have passwordless sudo for Agent installation')
@@ -495,10 +523,7 @@ def install_agent_dependencies(run, host, port, username, password, progress=Non
         # only the staging environment; the live/previous venv remains untouched.
         run('rm -rf -- ' + staged_q, 30)
         _emit(progress, 'venv_repair', 'ساخت محیط مجازی ناموفق بود؛ نصب بسته venv متناسب با نسخه دقیق Python با sudo')
-        version_ok, version_out = run('python3 -c ' + shlex.quote('import sys; print("%s.%s" % sys.version_info[:2])'), 15)
-        pyver = str(version_out).strip().splitlines()[-1] if version_ok and str(version_out).strip() else ''
-        if not re.fullmatch(r'3\.[0-9]{1,2}', pyver):
-            raise RuntimeError('VENV_CREATE_FAILED: Python version could not be identified for the matching venv package')
+        pyver = target['py']
         exact_package = 'python' + pyver + '-venv'
         repair = ('export DEBIAN_FRONTEND=noninteractive; '
                   '(timeout 100s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=12 '
@@ -531,7 +556,7 @@ def install_agent_dependencies(run, host, port, username, password, progress=Non
             _emit(progress, 'transfer', 'ارسال امن بسته‌ها از مسیر مرکزی؛ در صورت قطع مسیر مستقیم، Agent مجاز')
             remote = _sftp_bundle(host, port, username, password, tmp, connector=connector)
             _emit(progress, 'verify_bundle', 'بررسی SHA-256 و نصب کاملاً آفلاین روی مقصد')
-            command = (f'python3 - {shlex.quote(remote)} {shlex.quote(staged + "/bin/python")} <<\'SONAR_VERIFY\'\n'
+            command = (f'{shlex.quote(staged + "/bin/python")} - {shlex.quote(remote)} {shlex.quote(staged + "/bin/python")} <<\'SONAR_VERIFY\'\n'
                        + VERIFY_INSTALL + '\nSONAR_VERIFY\n')
             ok, out = run(command, 190)
             if not ok:
@@ -544,8 +569,8 @@ def install_agent_dependencies(run, host, port, username, password, progress=Non
 
     if not central_installed:
         direct = (f'{shlex.quote(staged)}/bin/python -m pip install '
-                  '--disable-pip-version-check --timeout 12 --retries 1 '
-                  + ' '.join(shlex.quote(item) for item in REQUIREMENTS)
+                  '--disable-pip-version-check --only-binary=:all: --timeout 12 --retries 1 '
+                  + ' '.join(shlex.quote(item) for item in requirements_for_target(target))
                   + f' && {shlex.quote(staged)}/bin/python -m pip check && '
                     f'{shlex.quote(staged)}/bin/python -c ' + shlex.quote('import websockets, psutil, yaml'))
         ok, out = run('timeout 185s ' + direct, 205)
@@ -564,7 +589,7 @@ def install_agent_dependencies(run, host, port, username, password, progress=Non
              f'{live}/bin/python -c ' + shlex.quote('import websockets,psutil,yaml'))
     ok, out = run(check, 60)
     if not ok:
-        run(f'if test -d {shlex.quote(previous)} && ! test -e {live}; then mv -- {shlex.quote(previous)} {live}; fi', 30)
+        run(f'if test -d {shlex.quote(previous)}; then if test -e {live}; then mv -- {live} {shlex.quote(staged)}; fi; mv -- {shlex.quote(previous)} {live}; fi', 30)
         raise RuntimeError('VENV_ACTIVATION_FAILED: ' + str(out)[-220:])
     return previous
 
