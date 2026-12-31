@@ -38,6 +38,7 @@ class EnableServer(BaseModel):
 
 class InstallRequest(BaseModel):
     confirmed:bool=False
+    port:int|None=Field(default=None,ge=1024,le=65535)
 
 class GroupCreate(BaseModel):
     name:str=Field(min_length=1,max_length=80)
@@ -191,7 +192,7 @@ def make_router(store,actor,guarded,admin_id):
             # the TLS certificate/key pair, probes authenticated WSS, and only then
             # writes the certificate back to agent_nodes/servers. Server identity,
             # SSH host-key trust and saved credentials are retained.
-            return queue_install(store.db,uid,server_id,int(saved['ws_port']),admin_id)
+            return queue_install(store.db,uid,server_id,body.port if body.port is not None else int(saved['ws_port']),admin_id)
         job_id=await guarded(enqueue_reenrollment)
         return {'job_id':job_id,'state':'pending','mode':'tls_reenrollment'}
 

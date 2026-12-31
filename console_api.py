@@ -67,7 +67,8 @@ def make_router(store, actor, guarded):
                 last_status,last_agent_status,last_cpu,last_ram,last_disk,
                 last_checked_at,agent_last_seen,group_id,telemetry,telemetry_at,{ssh_select('servers')},
                 EXISTS(SELECT 1 FROM agent_nodes a
-                       WHERE a.id=servers.agent_id AND a.agent_cert_pem<>'') AS tls_enrolled
+                       WHERE a.id=servers.agent_id AND a.ip=servers.ip AND a.ssh_port=servers.port
+                       AND a.ws_port=servers.ws_port AND a.agent_cert_pem<>'' AND a.agent_token<>'') AS tls_enrolled
                 FROM servers WHERE id=%s AND owner_id=%s''',(server_id,owner),fetch='one')
             if not row: raise HTTPException(status_code=404, detail='Server not found')
             allowed=('id','name','ip','port','ws_port','location_type','is_active',

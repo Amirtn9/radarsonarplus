@@ -27,13 +27,16 @@ class StatsManager:
         دریافت آمار به صورت هوشمند (اول وب‌سوکت، اگر نشد SSH)
         """
         # 1. تلاش با وب‌سوکت (روش سریع - اولویت اول) 
+        agent_error = 'Agent unreachable'
         try:
             # استفاده از پورت اختصاصی ایجنت
-            ws_res = await ServerMonitor.check_full_stats_ws(ip, int(ws_port or AGENT_PORT), password)
+            ws_res = await ServerMonitor.check_full_stats_ws(ip, int(ws_port or AGENT_PORT), None)
             if ws_res.get('status') == 'Online':
                 return ws_res
+            agent_error = str(ws_res.get('error') or agent_error)
         except Exception as e:
-            logger.warning(f"WS Check failed for {ip}: {e}")
+            agent_error = type(e).__name__
+            logger.warning('WS check failed: %s', agent_error)
 
         # 2. تلاش با SSH (روش سنتی - فال‌بک)
         # اگر ایجنت نصب نباشد یا پورت بسته باشد، از SSH استفاده می‌کنیم
@@ -43,11 +46,11 @@ class StatsManager:
             ssh_res = await loop.run_in_executor(SHARED_EXECUTOR, ServerMonitor.check_full_stats, ip, port, user, password)  # 🔧 v4.2
             ssh_res['transport']='ssh'
             ssh_res['agent_status']='Offline'
-            ssh_res['agent_error']=ws_res.get('error','Agent unreachable') if isinstance(locals().get('ws_res'),dict) else 'Agent unreachable'
+            ssh_res['agent_error']=agent_error
             return ssh_res
         except Exception as e:
             logger.error(f"SSH Check failed for {ip}: {e}")
-            return {'status': 'Unknown', 'agent_status': 'Offline', 'error': 'Connection Failed'}
+            return {'status': 'Unknown', 'agent_status': 'Offline', 'error': 'Connection Failed', 'agent_error': agent_error}
 
     @staticmethod
     def check_host_api(target):

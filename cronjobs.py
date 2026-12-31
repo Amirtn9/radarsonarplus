@@ -345,47 +345,84 @@ async def check_bonus_expiry_job(context: ContextTypes.DEFAULT_TYPE):
         logger.exception('Bonus expiry job failed')
 
 async def auto_backup_send_job(context: ContextTypes.DEFAULT_TYPE):
-    """ارسال بکاپ خودکار دیتابیس"""
-    if not SUPER_ADMIN_ID: return
-    try:
-        # ✅ PostgreSQL Backup (pg_dump)
-        # DB_NAME اینجا به معنای فایل خروجی بکاپ است.
-        now = datetime.now().strftime('%Y%m%d_%H%M%S')
-        import tempfile
-        fd, backup_path = tempfile.mkstemp(prefix='sonar_auto_backup_', suffix='.dump')
-        os.close(fd)
+    """Create one private dump, retry transient delivery failures, always clean up."""
+    if not SUPER_ADMIN_ID or 'backup' in _ACTIVE_JOB_TYPES:
+        return
+    from tempfile import TemporaryDirectory
+    from telegram.error import BadRequest, NetworkError, RetryAfter
 
-        def _dump():
+    _ACTIVE_JOB_TYPES.add('backup')
+    stage = 'dump'
+    try:
+        # A private directory also protects the dump if pg_dump creates the file.
+        with TemporaryDirectory(prefix='sonar_auto_backup_') as directory:
+            filename = 'sonar_auto_backup_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.dump'
+            backup_path = os.path.join(directory, filename)
             env = os.environ.copy()
             env['PGPASSWORD'] = str(DB_CONFIG.get('password', ''))
+            env['PGCONNECT_TIMEOUT'] = '10'
             cmd = [
-                'pg_dump',
+                'pg_dump', '--no-password',
                 '-h', str(DB_CONFIG.get('host', 'localhost')),
                 '-p', str(DB_CONFIG.get('port', '5432')),
                 '-U', str(DB_CONFIG.get('user', 'postgres')),
-                '-F', 'c',
-                '-f', backup_path,
+                '-F', 'c', '-f', backup_path,
                 str(DB_CONFIG.get('dbname', 'postgres')),
             ]
-            subprocess.run(cmd, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # An asynchronous subprocess can be killed and reaped on cancellation,
+            # before the temporary directory is removed.
+            process = await asyncio.create_subprocess_exec(
+                *cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                code = await asyncio.wait_for(process.wait(), timeout=180)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                await process.wait()
+                raise
+            if code != 0 or not os.path.isfile(backup_path) or os.path.getsize(backup_path) == 0:
+                raise RuntimeError('PG_DUMP_FAILED')
 
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(EXECUTOR, _dump)
-
-        if os.path.exists(backup_path):
-            with open(backup_path, 'rb') as f:
-                await context.bot.send_document(
-                    chat_id=SUPER_ADMIN_ID,
-                    document=f,
-                    caption=f"📦 **Auto Backup (PostgreSQL)**\n📅 {get_jalali_str()}",
-                    filename=os.path.basename(backup_path)
-                )
-        try:
-            os.remove(backup_path)
-        except Exception:
-            pass
-    except Exception as e:
-        logger.error(f"Backup Job Error: {e}")
+            stage = 'telegram'
+            caption = f"📦 Auto Backup (PostgreSQL)\n📅 {get_jalali_str()}"
+            for attempt in range(3):
+                try:
+                    # Reopen at byte zero, including after a partially sent request.
+                    with open(backup_path, 'rb') as document:
+                        await context.bot.send_document(
+                            chat_id=SUPER_ADMIN_ID, document=document, caption=caption,
+                            filename=filename, connect_timeout=15, write_timeout=120,
+                            read_timeout=60, pool_timeout=15)
+                    logger.info('Automatic PostgreSQL backup delivered')
+                    return True
+                except BadRequest:
+                    # Invalid chat/document etc. cannot be repaired by network retries.
+                    raise
+                except RetryAfter as exc:
+                    seconds = exc.retry_after
+                    if hasattr(seconds, 'total_seconds'):
+                        seconds = seconds.total_seconds()
+                    delay = max(1.0, float(seconds))
+                    if attempt == 2 or delay > 120:
+                        raise
+                except (NetworkError, asyncio.TimeoutError):
+                    if attempt == 2:
+                        raise
+                    delay = (2, 5)[attempt]
+                logger.warning('Automatic backup delivery will retry (attempt=%d/3)', attempt + 2)
+                await asyncio.sleep(delay)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # Only types and stages: raw transport exceptions can contain a bot URL.
+        cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else 'none'
+        logger.error('Automatic backup failed stage=%s type=%s cause=%s', stage, type(exc).__name__, cause)
+        return False
+    finally:
+        _ACTIVE_JOB_TYPES.discard('backup')
 
 # ==============================================================================
 # 🚀 STARTUP TASKS (LIGHTWEIGHT)

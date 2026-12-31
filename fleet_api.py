@@ -133,7 +133,7 @@ def make_router(store,actor,guarded,admin_id):
                 COALESCE(f.relay_ready,FALSE) AS relay_ready,
                 f.route_priority,f.last_probe_ok,f.last_probe_at,f.latency_ms,f.cpu_pct,f.error_code
               FROM servers s
-              LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port
+              LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
               LEFT JOIN monitor_fleet_nodes f ON f.server_id=s.id
               WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
               ORDER BY COALESCE(f.route_priority,100),CASE WHEN s.location_type='ir' THEN 0 ELSE 1 END,s.id""",(int(admin_id),),fetch='all')

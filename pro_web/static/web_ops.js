@@ -156,8 +156,8 @@
    const sid=currentServer();if(!sid)return;
    const text=await window.SonarUI.ask('پورت جدید Agent (۱۰۲۴ تا ۶۵۵۳۵):');if(text===null)return;
    const port=Number(text);if(!Number.isInteger(port)||port<1024||port>65535){toast('پورت نامعتبر');return;}
-   if(!await window.SonarUI.confirm(`تغییر پورت ذخیره‌شده به ${port}؟ پس از این مرحله باید Agent را تعمیر کنید.`))return;
-   try{await jsonPost(`/api/operations/server/${sid}/agent-port`,{port});serverStatus.textContent='پورت ذخیره شد. برای اعمال روی سرور، Agent را مجدداً نصب کنید.';window.SonarConsole?.loadServer?.();}
+   if(!await window.SonarUI.confirm(`تعمیر Agent با پورت ${port} اجرا شود؟ پورت فعلی تا تأیید اتصال امن حفظ می‌شود.`))return;
+   try{const r=await jsonPost(`/api/operations/server/${sid}/agent/re-enroll`,{confirmed:true,port});serverStatus.textContent=`درخواست تغییر پورت و تعمیر ثبت شد (#${r.job_id})؛ تا تأیید WSS پورت قبلی حفظ می‌شود.`;watchInstall(sid);}
    catch(err){serverStatus.textContent=err.message;}
  });
  id('web-server-rename')?.addEventListener('click',async()=>{

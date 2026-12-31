@@ -187,7 +187,7 @@ class WebSocketPool:
                     conn = None  # 🔧 v4.3: جلوگیری از dispose دوباره در finally
             except InvalidStatusCode as e:
                 # Common misconfig: nginx / web server returns HTTP 200 instead of WS 101
-                code = getattr(e, 'status_code', None)
+                code = getattr(e, 'status_code', None) or getattr(getattr(e, 'response', None), 'status_code', None)
                 last_err = f"invalid_status_code: {code}"
                 if int(code or 0) == 200:
                     logger.error(

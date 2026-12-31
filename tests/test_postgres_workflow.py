@@ -1211,3 +1211,49 @@ def test_global_search_categories_scopes_sharing_and_no_secrets(isolated_databas
     assert search(pro,service,901,'192.0.2.99')==[]
     for n in range(12):db.execute('INSERT INTO servers(owner_id,name,ip) VALUES(901,%s,%s)',(f'Needle bounded {n}',f'192.0.3.{n+1}'))
     assert sum(row['kind']=='server' for row in search(pro,service,901,'Needle'))==10
+
+
+def test_agent_observations_keep_ssh_state_and_last_success_independent(isolated_database):
+    from schema_migrations import run_startup_migrations
+    db, _ = isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Monitoring owner')")
+    server = dict(db.execute("""INSERT INTO servers(owner_id,name,ip,last_status,agent_last_seen)
+        VALUES(901,'Synthetic Agent','192.0.2.21','Online','2026-01-01 01:00:00') RETURNING *""", fetch='one'))
+    sid = server['id']
+    def state():
+        return db.execute('SELECT last_status,last_agent_status,agent_last_seen,agent_last_log FROM servers WHERE id=%s',
+                          (sid,), fetch='one')
+    db.update_agent_state(sid, status='Offline', last_log='No TLS')
+    assert state() == {'last_status':'Online', 'last_agent_status':'Offline',
+                       'agent_last_seen':'2026-01-01 01:00:00', 'agent_last_log':'No TLS'}
+    assert db.persist_server_observation(server, {'status':'Online','transport':'ssh',
+          'agent_status':'Offline','agent_error':'Agent TLS missing','cpu':5,'ram':10})
+    assert state()['agent_last_seen'] == '2026-01-01 01:00:00'
+    assert state()['agent_last_log'] == 'Agent TLS missing'
+    assert db.persist_server_observation(server, {'status':'Online','transport':'wss',
+          'agent_status':'Online','cpu':5,'ram':10})
+    seen = state()['agent_last_seen']
+    assert seen != '2026-01-01 01:00:00' and state()['agent_last_log'] == 'OK'
+    assert db.persist_server_observation(server, {'status':'Online','transport':'ssh',
+          'agent_status':'Offline','agent_error':'timeout','cpu':5,'ram':10})
+    assert state()['agent_last_seen'] == seen and state()['agent_last_log'] == 'timeout'
+
+
+def test_enrolled_agent_port_cannot_be_changed_before_verified_repair(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from user_errors import UserError
+    db, _ = isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Monitoring owner')")
+    row = db.execute("""INSERT INTO servers(owner_id,name,ip,port,ws_port)
+        VALUES(901,'Synthetic Agent','192.0.2.22',22,8080) RETURNING id""",fetch='one')
+    sid = row['id']
+    assert db.update_server_ws_port(sid,8081,901)
+    # No credential material is used for this database-only enrollment gate.
+    db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+        VALUES('192.0.2.22',22,8081,'synthetic','synthetic')""")
+    with pytest.raises(UserError):
+        db.update_server_ws_port(sid,8082,901)
+    assert db.execute('SELECT ws_port FROM servers WHERE id=%s',(sid,),fetch='one')['ws_port']==8081
+    assert db.update_server_ws_port(sid,8081,901)

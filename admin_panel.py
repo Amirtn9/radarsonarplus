@@ -367,29 +367,23 @@ async def admin_agent_dashboard(update: Update, context: ContextTypes.DEFAULT_TY
             """تست وضعیت یک سرور."""
             async with sem:
                 ip = s. get('ip')
-                # پروتکل فعلی:  token=password
-                token = sec.decrypt(s['password']) if s.get('password') else ''
+                # WSS authenticates using the dedicated enrolled Agent token.
                 try:
                     logger.debug(f"🔌 Probing {ip}...")
-                    res = await ServerMonitor.check_full_stats_ws(ip, int(s.get('ws_port') or AGENT_PORT), token)
+                    res = await ServerMonitor.check_full_stats_ws(ip, int(s.get('ws_port') or AGENT_PORT), None)
                 except Exception as e:
-                    logger.warning(f"⚠️ Probe failed for {ip}: {e}")
-                    res = {'status': 'Offline', 'error': str(e)}
+                    logger.warning("Agent probe failed: %s", type(e).__name__)
+                    res = {'status': 'Offline', 'error': type(e).__name__}
 
                 # ذخیره در DB برای نمایش لاگ/آخرین وضعیت
                 now = get_tehran_datetime().strftime('%Y-%m-%d %H:%M:%S')
                 if res. get('status') == 'Online':
                     await run_sync(db.update_agent_state, s['id'], status='Online', last_log='OK', last_seen=now)
-                    await run_sync(db.update_server_error, s['id'], '')
                     logger.debug(f"✅ Server {ip} is Online")
                 else:
                     err = str(res.get('error') or 'Unknown')
-                    # اگر خطای auth باشد، همان وضعیت را روی last_status هم اعمال می‌کنیم
-                    if 'auth' in err.lower():
-                        await run_sync(db.update_status, s['id'], 'Auth Failed')
-                        logger.warning(f"🔐 Auth failed for {ip}")
-                    await run_sync(db.update_agent_state, s['id'], status='', last_log=err, last_seen=now)
-                    await run_sync(db.update_server_error, s['id'], err)
+                    # A failed Agent probe must not overwrite independently measured SSH/server state.
+                    await run_sync(db.update_agent_state, s['id'], status='Offline', last_log=err)
                     logger.warning(f"❌ Server {ip} is Offline: {err}")
 
                 return s['id'], res

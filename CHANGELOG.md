@@ -1,3 +1,11 @@
+# RadarSonarPlus 6.9.11 — Backup delivery and Agent enrollment reliability (2026-12-31)
+
+- Bound PostgreSQL dump time, avoid overlapping backup runs, retry transient Telegram errors/rate limits, reopen the same private dump on each attempt and clean up on failure or cancellation.
+- Keep host reachability independent of Agent health; persist Agent-specific error and successful last-seen timestamps during routine observations and manual probes.
+- Queue verified Agent re-enrollment with an optional new port; prevent direct edits to enrolled ports, and exclude mismatched ports from enrolled fleet eligibility.
+- Export per-server enrollment metadata states without secrets or unverified TLS fallback. Correct modern WebSocket HTTP-handshake status extraction.
+- See [diagnostic findings and operator repair procedure](docs/RELEASE_6_9_11_FA.md). Live servers were not modified.
+
 # RadarSonarPlus 6.9.10 — Longer routed probe handshake budget (2026-11-10)
 
 - Allow up to 15 seconds per health target and 12 seconds to connect within a 36-second probe budget.

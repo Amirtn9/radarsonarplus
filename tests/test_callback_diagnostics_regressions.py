@@ -167,6 +167,7 @@ def test_agent_dashboard_database_writes_are_off_event_loop():
     section = source[source.index('async def admin_agent_dashboard'):source.index('async def admin_agent_logs_menu')]
     assert 'servers = await run_sync(db.get_all_servers)' in section
     assert 'await run_sync(db.update_agent_state' in section
-    assert 'await run_sync(db.update_server_error' in section
+    assert 'await run_sync(db.update_server_error' not in section
+    assert 'await run_sync(db.update_status' not in section
     assert 'db.update_agent_state(' not in section
     assert 'db.update_server_error(' not in section

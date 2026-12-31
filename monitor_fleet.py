@@ -104,7 +104,7 @@ def available_workspace_nodes(db, admin_id, user_id=None):
         COALESCE(a.agent_cert_pem,'')<>'' AS tls_enrolled,
         COALESCE(a.agent_token,'')<>'' AS token_configured
       FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
-      LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port
+      LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
       WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
         AND (s.owner_id=%s OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))
       ORDER BY f.route_priority,s.id'''
@@ -130,7 +130,7 @@ def relay_candidates(db, admin_id):
               f.completed_tests,f.successful_tests,f.consecutive_failures,
               (SELECT COUNT(*) FROM monitor_fleet_test_leases l
                  WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight
-            FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port
+            FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
             JOIN monitor_fleet_nodes f ON f.server_id=s.id
             WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id) AND s.location_type IN ('ir','ext')
               AND f.enabled=TRUE AND f.approved_by IS NOT NULL
@@ -162,7 +162,7 @@ def available_relay_nodes(db, admin_id, *, user_id=None, exclude_ip=None):
                  WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight,
               (a.agent_cert_pem<>'') AS tls_enrolled,(a.agent_token<>'') AS token_configured
             FROM servers s
-            JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port
+            JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
             JOIN monitor_fleet_nodes f ON f.server_id=s.id
             WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id) AND s.location_type IN ('ir','ext')
               AND f.enabled=TRUE AND f.approved_by IS NOT NULL AND f.relay_ready=TRUE

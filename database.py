@@ -703,20 +703,15 @@ class Database:
         except Exception:
             pass
 
-    def update_agent_state(self, s_id, *, status:  str = "", last_log: str = "", last_seen: str = ""):
-        try:
-            if status:
-                self.execute(
-                    'UPDATE servers SET agent_last_log=%s, agent_last_seen=%s, last_status=%s WHERE id=%s',
-                    (str(last_log or ""), str(last_seen or ""), str(status), s_id),
-                )
-            else:
-                self.execute(
-                    'UPDATE servers SET agent_last_log=%s, agent_last_seen=%s WHERE id=%s',
-                    (str(last_log or ""), str(last_seen or ""), s_id),
-                )
-        except Exception:
-            pass
+    def update_agent_state(self, s_id, *, status: str, last_log: str = "", last_seen: str = ""):
+        """Record a dedicated Agent result; SSH/server reachability is separate."""
+        status = status if status in ('Online', 'Offline', 'Unknown') else 'Unknown'
+        self.execute(
+            """UPDATE servers SET agent_last_log=%s,last_agent_status=%s,
+                agent_last_seen=CASE WHEN %s='Online' AND %s<>'' THEN %s ELSE agent_last_seen END
+                WHERE id=%s""",
+            (str(last_log or "")[:1000], status, status, last_seen, last_seen, s_id),
+        )
 
     def update_server_expiry(self, s_id, new_date):
         self.execute('UPDATE servers SET expiry_date = %s WHERE id = %s', (new_date, s_id))
@@ -793,8 +788,17 @@ class Database:
         from access_policy import valid_agent_port
         ws_port=valid_agent_port(ws_port)
         with self.get_connection() as (conn,cur):
-            cur.execute('UPDATE servers SET ws_port=%s WHERE id=%s AND owner_id=%s', (ws_port,int(server_id),int(owner_id)))
+            cur.execute('''UPDATE servers s SET ws_port=%s WHERE s.id=%s AND s.owner_id=%s
+                AND (s.ws_port=%s OR NOT EXISTS (
+                    SELECT 1 FROM agent_nodes a WHERE a.ip=s.ip AND a.ssh_port=s.port
+                    AND COALESCE(a.agent_cert_pem,'')<>''))''',
+                (ws_port,int(server_id),int(owner_id),ws_port))
             changed=cur.rowcount
+            if not changed:
+                cur.execute('SELECT id FROM servers WHERE id=%s AND owner_id=%s',(int(server_id),int(owner_id)))
+                if cur.fetchone():
+                    from user_errors import UserError
+                    raise UserError('برای تغییر پورت Agent ثبت‌شده، تعمیر Agent با پورت جدید را اجرا کنید؛ پورت فعلی تا تأیید WSS حفظ می‌شود.')
             conn.commit()
             return changed==1
 
@@ -831,16 +835,24 @@ class Database:
         online = {'Online': True, 'Offline': False}.get(status)
         owner, sid = server['owner_id'], server['id']
         store = ProStore(self)
+        agent_status = stats.get('agent_status', 'Unknown')
+        if agent_status not in ('Online', 'Offline', 'Unknown'):
+            agent_status = 'Unknown'
+        agent_ok = agent_status == 'Online' and stats.get('transport') == 'wss' and online is True
+        if agent_status == 'Online' and not agent_ok:
+            agent_status = 'Unknown'
+        agent_log = 'OK' if agent_ok else str(stats.get('agent_error') or stats.get('error') or 'Agent status unavailable')[:1000]
         with self.get_connection() as (conn,cur):
             cur.execute("""UPDATE servers SET last_status=%s,last_error=%s,last_cpu=%s,last_ram=%s,
-                last_disk=%s,last_agent_status=%s,last_checked_at=NOW()
+                last_disk=%s,last_agent_status=%s,last_checked_at=NOW(),agent_last_log=%s,
+                agent_last_seen=CASE WHEN %s THEN to_char(NOW() AT TIME ZONE 'Asia/Tehran','YYYY-MM-DD HH24:MI:SS') ELSE agent_last_seen END
                 WHERE id=%s AND owner_id=%s AND is_active=1 AND sonar_monitor_allowed(owner_id,'servers',id)
                 RETURNING name, (maintenance_until IS NULL OR maintenance_until<=NOW()) AND
                     COALESCE((SELECT value FROM settings WHERE owner_id=servers.owner_id
                               AND key='down_alert_enabled'),'1')='1' AS notify""",
                 (status if online is not None else 'Unknown',str(stats.get('error') or stats.get('agent_error') or '')[:1000],
                  stats.get('cpu') if online else None,stats.get('ram') if online else None,
-                 stats.get('disk') if online else None,stats.get('agent_status','Offline'),sid,owner))
+                 stats.get('disk') if online else None,agent_status,agent_log,agent_ok,sid,owner))
             changed=cur.fetchone()
             if not changed:
                 conn.commit()

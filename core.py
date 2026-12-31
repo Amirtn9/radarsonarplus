@@ -455,8 +455,8 @@ class ServerMonitor:
             return {"status": "Offline" if unreachable else "Unknown", "error": error,
                     "transport": "wss", "agent_status": "Offline"}
 
-        if not res or res.get('status') != 'Online':
-            return {'status': 'Unknown', 'error': 'INVALID_AGENT_STATS'}
+        if not isinstance(res, dict) or res.get('status') != 'Online':
+            return {'status': 'Unknown', 'error': 'INVALID_AGENT_STATS', 'agent_status': 'Offline', 'transport': 'wss'}
 
         return {**res, 'status':'Online', 'transport':'wss', 'agent_status':'Online',
                 'traffic_out':res.get('traffic_gb')}

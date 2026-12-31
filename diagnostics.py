@@ -380,6 +380,26 @@ def safe_agent_rows(rows):
     return safe
 
 
+def agent_enrollment_status(server, agents):
+    """Classify saved metadata only; enrollment does not prove live WSS health."""
+    if not isinstance(agents, list):
+        return 'INVENTORY_UNAVAILABLE'
+    endpoint = (server.get('ip'), server.get('port'))
+    matches = [a for a in agents if (a.get('ip'), a.get('ssh_port')) == endpoint]
+    if not matches:
+        return 'AGENT_NOT_REGISTERED'
+    node = next((a for a in matches if a.get('id') == server.get('agent_id')), None)
+    if node is None:
+        return 'AGENT_LINK_MISMATCH'
+    if not node.get('tls_enrolled'):
+        return 'AGENT_TLS_NOT_ENROLLED'
+    if not node.get('token_configured'):
+        return 'AGENT_TOKEN_MISSING'
+    if node.get('ws_port') != server.get('ws_port'):
+        return 'AGENT_PORT_MISMATCH'
+    return 'ENROLLED'
+
+
 def collect_operational_state(db, days: int = DEFAULT_WINDOW_DAYS) -> dict:
     """Export allowlisted operational metadata only; never export credentials/config links."""
     days = window_days(days)
@@ -411,6 +431,9 @@ def collect_operational_state(db, days: int = DEFAULT_WINDOW_DAYS) -> dict:
             state[key] = clean
         except Exception as exc:
             state[key] = {'unavailable': type(exc).__name__}
+    if isinstance(state.get('servers'), list):
+        for server in state['servers']:
+            server['agent_enrollment_status'] = agent_enrollment_status(server, state.get('agents'))
     return state
 
 
