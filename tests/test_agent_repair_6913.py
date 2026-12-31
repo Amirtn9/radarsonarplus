@@ -138,7 +138,10 @@ class Identity(unittest.TestCase):
         before=(self.path/'tls.crt').read_bytes()
         second=self.provision('192.0.2.21');self.assertEqual(second.returncode,0,second.stderr)
         self.assertNotEqual(before,(self.path/'tls.crt').read_bytes())
-        check=subprocess.run(['openssl','x509','-in',str(self.path/'tls.crt'),'-noout','-checkip','192.0.2.21'],capture_output=True)
+        cert=str(self.path/'tls.crt')
+        check=subprocess.run(['openssl','verify','-CAfile',cert,'-verify_ip','192.0.2.21',cert],capture_output=True)
+        wrong=subprocess.run(['openssl','verify','-CAfile',cert,'-verify_ip','127.0.0.1',cert],capture_output=True)
+        self.assertNotEqual(wrong.returncode,0)
         self.assertEqual(check.returncode,0)
 
     def test_symlink_refused(self):

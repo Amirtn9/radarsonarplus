@@ -25,6 +25,7 @@ from telegram.ext import ContextTypes, ConversationHandler
 import keyboard
 from states import *
 from database import Database
+from billing import Billing
 from settings import SUPER_ADMIN_ID, KEY_FILE, AGENT_PORT
 from ws_client import reconnect_all as ws_reconnect_all
 from core import ServerMonitor, get_jalali_str, get_tehran_datetime, sec
@@ -603,20 +604,30 @@ async def admin_user_manage(update: Update, context: ContextTypes.DEFAULT_TYPE, 
             logger.warning(f"⚠️ User {user_id} not found in database")
             return
 
-        plan_txt = "💎 پریمیوم (VIP)" if user['plan_type'] == 1 else "👤 عادی (Normal)"
+        subscription = await run_sync(Billing(db).subscription,user_id)
+        owner = await run_sync(db.workspace_owner,user_id)
+        capacity = await run_sync(db.workspace_server_limit,user_id)
+        used = len(await run_sync(db.get_all_user_servers,user_id))
+        personal = subscription['limits']['servers'] if subscription else user['server_limit']
+        plan_txt = subscription['snapshot']['name'] if subscription else ("💎 پریمیوم (VIP)" if user['plan_type'] == 1 else "👤 عادی (Normal)")
         ban_status = "🔴 مسدود" if user['is_banned'] else "🟢 فعال"
-
+        if subscription:
+            ban_status += " | اشتراک: " + {'active':'فعال','expired':'منقضی','suspended':'معلق','cancelled':'لغوشده'}[subscription['effective_status']]
         txt = (
-            f"👤 **مدیریت کاربر:** `{user['full_name']}`\n"
-            f"🆔 آیدی: `{user['user_id']}`\n"
+            f"👤 **مدیریت کاربر:** {user['full_name']}\n"
+            f"🆔 آیدی: {user['user_id']}\n"
             f"💳 **نوع اشتراک:** {plan_txt}\n"
-            f"📆 انقضا: `{user['expiry_date']}`\n"
+            f"📆 انقضا: {user['expiry_date']}\n"
             f"📡 وضعیت: {ban_status}\n"
-            f"➖➖➖➖➖➖➖➖➖➖\n"
-            f"📊 سرورها: `{len(db.get_all_user_servers(user_id))}` / `{user['server_limit']}`"
+            f"🔢 سهمیه شخصی سرور: {personal}\n"
+            f"📊 سهمیه مؤثر سرور: {used} / {capacity}"
         )
-        reply_markup = keyboard.admin_user_manage_kb(user_id, user['plan_type'], user['is_banned'])
-        await safe_edit_message(update, txt, reply_markup=reply_markup)
+        if owner != user_id:
+            txt += f"\n👥 مالک فضای مشترک: {owner}\nسهمیه اشتراک تجاری فضای مشترک از مالک تعیین می‌شود؛ برای افزایش آن، مالک را مدیریت کنید."
+        if subscription:
+            txt += "\nظرفیت پریمیوم فقط سهمیه سرور را افزایش می‌دهد؛ نام، اعتبار و سایر امکانات اشتراک تغییر نمی‌کنند."
+        reply_markup = keyboard.admin_user_manage_kb(user_id,user['plan_type'],user['is_banned'],bool(subscription),owner)
+        await safe_edit_message(update, txt, reply_markup=reply_markup,parse_mode=None)
         logger.info(f"✅ User management panel displayed for {user_id}")
 
     except Exception as e:
@@ -666,7 +677,7 @@ async def admin_user_actions(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         elif action == 'limit':
             context.user_data['target_uid'] = target_id
-            await safe_edit_message(update, "🔢 **تعداد جدید محدودیت سرور را وارد کنید:**", reply_markup=keyboard.get_cancel_markup())
+            await safe_edit_message(update, "🔢 **سهمیه جدید شخصی سرور را وارد کنید (۰ تا ۱۰۰۰۰۰۰):**\nبرای فضای مشترک، سهمیه مالک را تنظیم کنید.", reply_markup=keyboard.get_cancel_markup())
             return ADMIN_SET_LIMIT
 
         elif action == 'settime':
@@ -674,15 +685,23 @@ async def admin_user_actions(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await safe_edit_message(update, "📅 **تعداد روز اعتبار را وارد کنید (مثلا 60):**", reply_markup=keyboard.get_cancel_markup())
             return ADMIN_SET_TIME_MANUAL
 
-        elif action == 'toggleplan':
-            new_plan = db.toggle_user_plan(target_id)
-            msg = "✅ کاربر به پریمیوم ارتقا یافت" if new_plan == 1 else "⬇️ کاربر به عادی تغییر یافت"
-            try:
-                await safe_callback_answer(update.callback_query, msg, show_alert=True)
-            except Exception as e:
-                logger.warning(f"⚠️ Callback answer failed: {e}")
-            await admin_user_manage(update, context, user_id=target_id)
-            logger.info(f"✅ User {target_id} plan toggled to {new_plan}")
+        elif action in ('premium','normal','toggleplan'):
+            subscription = await run_sync(Billing(db).subscription,target_id)
+            user = await run_sync(db.get_user,target_id)
+            if not user:raise ValueError('کاربر یافت نشد')
+            # An old commercial toggle is treated as a repeatable grant, not
+            # a downgrade of a paid subscription.
+            premium = (action == 'premium' or
+                       (action == 'toggleplan' and (subscription or user['plan_type']==0)))
+            result = await run_sync(db.set_user_premium,target_id,bool(premium),update.effective_user.id)
+            owner = await run_sync(db.workspace_owner,target_id)
+            msg = f"✅ سهمیه شخصی سرور: {result['server_limit']}"
+            if owner != target_id:
+                msg += "؛ برای تغییر سهمیه تجاری فضای مشترک، مالک را مدیریت کنید."
+            if subscription and subscription['effective_status']!='active':
+                msg += "؛ اشتراک هنوز فعال نیست."
+            await safe_callback_answer(update.callback_query,msg,show_alert=True)
+            await admin_user_manage(update,context,user_id=target_id)
 
     except Exception as e:
         logger.error(f"❌ Error in admin_user_actions:  {e}", exc_info=True)
@@ -694,13 +713,17 @@ async def admin_set_limit_handler(update: Update, context: ContextTypes.DEFAULT_
     try:
         lim = int(update.message.text)
         target_id = context.user_data. get('target_uid')
-        db.update_user_limit(target_id, lim)
-        await update.message.reply_text(f"✅ محدودیت سرور به {lim} تغییر یافت.")
+        if not 0<=lim<=1000000:raise ValueError('سهمیه نامعتبر')
+        await run_sync(db.update_user_limit,target_id,lim,update.effective_user.id)
+        owner=await run_sync(db.workspace_owner,target_id)
+        msg=f"✅ سهمیه شخصی سرور به {lim} تغییر یافت."
+        if owner!=target_id:msg+="\nبرای ظرفیت تجاری فضای مشترک، سهمیه مالک را تنظیم کنید."
+        await update.message.reply_text(msg)
         await admin_user_manage(update, context, user_id=target_id)
         logger.info(f"✅ User {target_id} limit set to {lim}")
         return ConversationHandler.END
     except ValueError:
-        await update.message. reply_text("❌ لطفاً فقط عدد انگلیسی وارد کنید.")
+        await update.message. reply_text("❌ یک عدد صحیح بین صفر تا یک میلیون وارد کنید.")
         logger.warning(f"⚠️ Invalid limit input: {update.message.text}")
         return ADMIN_SET_LIMIT
     except Exception as e:

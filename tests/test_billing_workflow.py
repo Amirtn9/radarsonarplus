@@ -247,3 +247,48 @@ def test_plan_change_policies_distinguish_grandfathering_renewal_and_current_cap
     assert service.subscription(902)['snapshot']['policy']['retention_days']==1
     original=service.db.execute('SELECT snapshot FROM sonar_orders WHERE user_id=902 AND idempotency_key=%s',('pricing-original',),fetch='one')['snapshot']
     assert original['price']==100 and original['limits']['servers']==2 and original['policy']['retention_days']==30
+
+
+def test_telegram_premium_capacity_preserves_subscription_and_other_limits(service):
+    ident=plan(service,0)
+    service.checkout(902,ident,'wallet','telegram-premium-1')
+    service.manage(901,902,overrides={'configs':9},reason='other capacity')
+    before=service.subscription(902)
+    # Simulate a previously successful-looking legacy premium toggle.
+    service.db.execute('UPDATE users SET plan_type=1,server_limit=10 WHERE user_id=902')
+    assert service.db.workspace_server_limit(902)==2
+    for _ in range(2):
+        result=service.admin_server_capacity(901,902,premium=True)
+        assert result=={'server_limit':10,'plan_type':1}
+    after=service.subscription(902)
+    assert after['limits']['servers']==10 and after['limits']['configs']==9
+    assert after['snapshot']==before['snapshot'] and after['expires_at']==before['expires_at']
+    for i in range(10):
+        assert service.db.add_server(902,0,dict(name=f'premium-{i}',ip=f'192.0.2.{i+1}',port=22,username='fixture',password=''))>0
+    assert service.db.add_server(902,0,dict(name='overflow',ip='192.0.2.11',port=22,username='fixture',password=''))==-1
+    service.admin_server_capacity(901,902,limit=18)
+    service.admin_server_capacity(901,902,premium=True)
+    assert service.subscription(902)['limits']['servers']==18
+    assert service.subscription(902)['limits']['configs']==9
+    with pytest.raises(UserError):service.admin_server_capacity(901,902,premium=False)
+    with pytest.raises(PermissionError):service.admin_server_capacity(903,902,premium=True)
+    service.manage(901,902,status='suspended',reason='explicit suspension')
+    service.admin_server_capacity(901,902,premium=True)
+    assert service.subscription(902)['effective_status']=='suspended'
+
+
+def test_shared_workspace_uses_owner_capacity_not_members_plan(service):
+    ident=plan(service,0)
+    for uid in (902,903):
+        service.checkout(uid,ident,'wallet',f'shared-quota-{uid}')
+    service.db.execute('INSERT INTO sonar_workspaces(owner_id,member_id) VALUES(902,902),(902,903)')
+    service.admin_server_capacity(901,903,premium=True)
+    assert service.subscription(903)['limits']['servers']==10
+    assert service.db.workspace_server_limit(903)==2
+    for i in range(2):
+        assert service.db.add_server(903,0,dict(name=f'shared-{i}',ip=f'192.0.2.{i+1}',port=22,username='fixture',password=''))>0
+    assert service.db.add_server(903,0,dict(name='full',ip='192.0.2.3',port=22,username='fixture',password=''))==-1
+    service.admin_server_capacity(901,902,premium=True)
+    assert service.db.workspace_server_limit(903)==10
+    assert service.db.add_server(903,0,dict(name='now-allowed',ip='192.0.2.3',port=22,username='fixture',password=''))>0
+    assert len(service.db.get_all_user_servers(902))==3

@@ -447,6 +447,45 @@ class Billing:
             _audit(cur,actor,uid,'subscription.manage',_safe(before),_safe(after),reason);conn.commit()
         return self.subscription(uid)
 
+    def admin_server_capacity(self,actor,uid,*,limit=None,premium=None):
+        """Apply the legacy admin control to the authoritative server entitlement.
+
+        A premium capacity grant is idempotent and never lowers a paid quota.
+        It neither activates/renews a subscription nor modifies other resources,
+        the purchased plan snapshot, or the wallet. An explicit custom limit may
+        lower the quota. Commercial downgrades belong to subscription management.
+        """
+        self.admin(actor,'subscriptions')
+        if limit is not None:limits_valid({'servers':limit})
+        if premium not in (None,True,False) or (limit is None and premium is None):
+            raise UserError('عملیات سهمیه معتبر نیست')
+        with self.db.get_connection() as (conn,cur):
+            _lock(cur,uid)
+            cur.execute('SELECT plan_type,server_limit FROM users WHERE user_id=%s FOR UPDATE',(uid,))
+            user=cur.fetchone()
+            if not user:raise UserError('کاربر یافت نشد')
+            cur.execute('SELECT * FROM sonar_subscriptions WHERE user_id=%s FOR UPDATE',(uid,))
+            sub=cur.fetchone()
+            before={'plan_type':user['plan_type'],'server_limit':user['server_limit'],
+                    'subscription':_safe(sub)}
+            if sub and premium is False:
+                raise UserError('برای تغییر پلن تجاری از مدیریت اشتراک استفاده کنید')
+            effective=int(({**sub['snapshot']['limits'],**sub['overrides']})['servers']) if sub else int(user['server_limit'])
+            new_limit=limit if limit is not None else (max(10,effective) if premium else 2)
+            new_plan=user['plan_type'] if premium is None else int(premium)
+            if sub:
+                overrides={**sub['overrides'],'servers':new_limit}
+                cur.execute('UPDATE sonar_subscriptions SET overrides=%s,updated_at=NOW() WHERE user_id=%s RETURNING *',
+                            (Json(overrides),uid))
+                after_sub=cur.fetchone()
+            else:after_sub=None
+            cur.execute('UPDATE users SET plan_type=%s,server_limit=%s WHERE user_id=%s',(new_plan,new_limit,uid))
+            after={'plan_type':new_plan,'server_limit':new_limit,'subscription':_safe(after_sub)}
+            _audit(cur,actor,uid,'subscription.server_capacity',before,after,
+                   'Telegram admin: premium capacity' if premium else 'Telegram admin: explicit server capacity')
+            conn.commit()
+        return {'server_limit':new_limit,'plan_type':new_plan}
+
     def destinations(self,actor=None,all_items=False):
         if all_items:self.admin(actor)
         return self.db.execute('SELECT * FROM sonar_payment_destinations '+('' if all_items else 'WHERE enabled=TRUE ')+'ORDER BY id',fetch='all')

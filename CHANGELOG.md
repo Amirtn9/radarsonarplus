@@ -1,3 +1,12 @@
+# RadarSonarPlus 6.9.14 — Premium quota, workspace navigation and Agent TLS (2026-12-31)
+
+- Apply Telegram admin server-capacity grants and exact limits to authoritative subscription overrides atomically; preserve purchased snapshots, wallet, dates and other resource limits.
+- Resolve shared quota from the actual owner; show personal and shared capacities separately and link the shared owner from admin management.
+- Make the premium capacity grant repeatable (at least 10 servers) without downgrading a higher entitlement; do not silently alter another account or reactivate suspended/expired subscriptions.
+- Keep /start independent of capacity; exclude commands from conversation text inputs and expose a return button on all server-add quota messages. Map database quota rejections distinctly.
+- Check Agent certificate host/IP with OpenSSL verify (non-zero on mismatch), including on versions where x509 -checkip exits successfully for a mismatch.
+- Add offline navigation regressions and real PostgreSQL entitlement regression tests.
+
 # RadarSonarPlus 6.9.13 — Agent bootstrap and TLS repair (2026-12-31)
 
 - Support standard CPython 3.14 Agent targets with compatible binary wheel pins; retain previous dependency pins for 3.9–3.13 and verify staged interpreter.

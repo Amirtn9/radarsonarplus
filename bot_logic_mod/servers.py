@@ -38,21 +38,34 @@ async def delete_group_action(update: Update, context: ContextTypes.DEFAULT_TYPE
     db.delete_group(int(update.callback_query.data.split('_')[1]), update.effective_user.id)
     await groups_menu(update, context)
 
+async def _server_quota_message(uid):
+    if uid == SUPER_ADMIN_ID:
+        return None
+    owner = await run_sync(db.workspace_owner,uid)
+    used = len(await run_sync(db.get_all_user_servers,uid))
+    limit = await run_sync(db.workspace_server_limit,uid)
+    if used < limit:
+        return None
+    detail = f"⛔️ سقف مجاز افزودن سرور: {used} از {limit} استفاده شده است."
+    if owner != uid:
+        detail += "\nاین سهمیه متعلق به فضای کاری مشترک است؛ برای افزایش ظرفیت، مالک فضا باید اقدام کند."
+    else:
+        detail += "\nاز بخش اشتراک و خرید یا مدیریت سرورها اقدام کنید."
+    return detail + "\nمنوی اصلی و سرورهای قبلی همچنان در دسترس هستند."
+
+async def _guard_server_add(update):
+    message = await _server_quota_message(update.effective_user.id)
+    if not message:return True
+    await safe_edit_message(update,message,reply_markup=keyboard.back_btn('v6_home','⬅️ منوی اصلی'),parse_mode=None)
+    return False
+
 async def add_server_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = db.get_user(update.effective_user.id)
-    srv_count = len(db.get_all_user_servers(update.effective_user.id))
-    if update.effective_user.id != SUPER_ADMIN_ID and srv_count >= db.workspace_server_limit(update.effective_user.id):
-        await update.effective_message.reply_text("⛔️ **شما به سقف مجاز افزودن سرور رسیده‌اید.**")
-        return ConversationHandler.END
+    if not await _guard_server_add(update):return ConversationHandler.END
     await safe_edit_message(update, "🖥 **افزودن سرور | مرحله ۱ از ۷**\n\nیک نام ساده برای سرور انتخاب کنید. مثلاً: سرور تهران", reply_markup=keyboard.get_cancel_markup())
     return GET_NAME
 
 async def add_server_start_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = db.get_user(update.effective_user.id)
-    srv_count = len(db.get_all_user_servers(update.effective_user.id))
-    if update.effective_user.id != SUPER_ADMIN_ID and srv_count >= db.workspace_server_limit(update.effective_user.id):
-        await safe_edit_message(update, "⛔️ **شما به سقف مجاز افزودن سرور رسیده‌اید.**")
-        return ConversationHandler.END
+    if not await _guard_server_add(update):return ConversationHandler.END
     reply_markup = keyboard.add_server_method_kb()
     txt = "➕ **افزودن سرور جدید**\n\nلطفاً روش مورد نظر خود را انتخاب کنید:\n\n1️⃣ **مرحله به مرحله:** ربات سوال می‌پرسد و شما پاسخ می‌دهید.\n2️⃣ **سریع (خطی):** تمام اطلاعات را در یک پیام می‌فرستید (مناسب برای افزودن همزمان چند سرور)."
     if update.callback_query: await safe_edit_message(update, txt, reply_markup=reply_markup)
@@ -60,11 +73,13 @@ async def add_server_start_menu(update: Update, context: ContextTypes.DEFAULT_TY
     return SELECT_ADD_METHOD
 
 async def add_server_step_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _guard_server_add(update):return ConversationHandler.END
     await safe_answer(update.callback_query, )
     await update.callback_query.message.reply_text("🖥 **افزودن سرور | مرحله ۱ از ۷**\n\nیک نام ساده برای سرور انتخاب کنید. مثلاً: سرور تهران", reply_markup=keyboard.get_cancel_markup())
     return GET_NAME
 
 async def add_server_linear_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _guard_server_add(update):return ConversationHandler.END
     await safe_answer(update.callback_query, )
     txt = "⚡️ **افزودن سریع سرورها**\n\nلطفاً مشخصات سرورها را به صورت **6 خطی** ارسال کنید.\nهر سرور باید دقیقاً در 6 خط زیر هم باشد:\n1. نام سرور\n2. آی‌پی\n3. پورت\n4. یوزرنیم\n5. پسورد\n6. موقعیت (ir برای ایران / ext برای خارج)\n\n⚠️ **نکته:** پس از خط موقعیت، سرور بعدی را شروع کنید. نمونه زیر ساختگی است؛ جای‌نگهدارنده‌ها را با اطلاعات خودتان جایگزین کنید.\n\n💡 **مثال:**\n`Server A`\n`192.0.2.10`\n`22`\n`<SSH_USER>`\n`<SSH_PASSWORD>`\n`ir`\n`Server B`\n`198.51.100.10`\n`2244`\n`<SSH_USER>`\n`<SSH_PASSWORD>`\n`ext`\n\n👇 اطلاعات را ارسال کنید:"
     await update.callback_query.message.reply_text(txt, reply_markup=keyboard.get_cancel_markup(), parse_mode='Markdown')
@@ -107,7 +122,8 @@ async def process_linear_data(update: Update, context: ContextTypes.DEFAULT_TYPE
                 continue
             sid=await run_sync(db.add_server,uid,0,data,SUPER_ADMIN_ID)
             if not isinstance(sid,int) or sid<=0:
-                report.append(f'❌ {data["name"]}: ثبت انجام نشد؛ نام تکراری یا سقف حساب.')
+                detail = (await _server_quota_message(uid) or 'سقف ظرفیت در زمان ثبت تکمیل شده است') if sid==-1 else ('اشتراک مالک فضای کاری فعال نیست' if sid==-4 else 'ثبت انجام نشد؛ نام تکراری یا اطلاعات نامعتبر.')
+                report.append(f'❌ {data["name"]}: {detail}')
                 continue
             saved=await run_sync(db.get_server_for_user,sid,uid,SUPER_ADMIN_ID)
             status=await context.bot.send_message(update.effective_chat.id,f'⏳ نصب ایجنت {data["name"]} روی {AGENT_PORT}')
@@ -1263,7 +1279,8 @@ async def _complete_server_add(update, context):
         return ConversationHandler.END
     sid=await run_sync(db.add_server,uid,int(context.user_data.get('srv_group_id') or 0),data,SUPER_ADMIN_ID)
     if not isinstance(sid,int) or sid<=0:
-        await status.edit_text('❌ ثبت ناموفق بود: سقف حساب، نام تکراری یا پوشهٔ نامعتبر را بررسی کنید.')
+        detail = (await _server_quota_message(uid) or 'سقف ظرفیت در زمان ثبت تکمیل شده است') if sid==-1 else ('اشتراک مالک فضای کاری فعال نیست' if sid==-4 else 'نام تکراری یا پوشهٔ نامعتبر را بررسی کنید.')
+        await status.edit_text('❌ ثبت ناموفق: '+detail,reply_markup=keyboard.back_btn('v6_home','⬅️ منوی اصلی'))
         return ConversationHandler.END
     saved=await run_sync(db.get_server_for_user,sid,uid,SUPER_ADMIN_ID)
     saved=dict(saved)

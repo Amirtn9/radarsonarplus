@@ -395,11 +395,12 @@ class Database:
     def workspace_server_limit(self, user_id):
         """Commercial workspaces use the owner's effective, independent quota."""
         from billing import Billing
-        subscription = Billing(self).subscription(user_id)
+        owner = self.workspace_owner(user_id)
+        subscription = Billing(self).subscription(owner)
         if subscription:
             return max(0, int(subscription['limits']['servers']))
         # Preserve quota pooling only for legacy workspaces without a plan.
-        ids = self.workspace_members(user_id)
+        ids = self.workspace_members(owner)
         row = self.execute('SELECT COALESCE(SUM(server_limit),0) AS total FROM users WHERE user_id=ANY(%s)',
                            (ids,),fetch='one')
         return max(0,int(row['total'] or 0))
@@ -548,8 +549,13 @@ class Database:
             total = cur.fetchone()['count']
             return users, total
 
-    def update_user_limit(self, user_id, limit):
-        self.execute('UPDATE users SET server_limit = %s WHERE user_id = %s', (limit, user_id))
+    def update_user_limit(self, user_id, limit, actor=None):
+        from billing import Billing
+        return Billing(self).admin_server_capacity(SUPER_ADMIN_ID if actor is None else actor,user_id,limit=limit)
+
+    def set_user_premium(self,user_id,premium=True,actor=None):
+        from billing import Billing
+        return Billing(self).admin_server_capacity(SUPER_ADMIN_ID if actor is None else actor,user_id,premium=premium)
 
     def toggle_ban_user(self, user_id):
         user = self.get_user(user_id)
@@ -563,10 +569,10 @@ class Database:
         user = self.get_user(user_id)
         if not user:
             return 0
-        new_plan = 1 if user['plan_type'] == 0 else 0
-        new_limit = 10 if new_plan == 1 else 2
-        self.execute('UPDATE users SET plan_type = %s, server_limit = %s WHERE user_id = %s', (new_plan, new_limit, user_id))
-        return new_plan
+        from billing import Billing
+        # Old callback: commercial entitlements must not be implicitly downgraded.
+        premium = bool(Billing(self).subscription(user_id)) or user['plan_type'] == 0
+        return self.set_user_premium(user_id,premium)['plan_type']
 
     def remove_user(self, user_id):
         """Delete tenant data transactionally; preserve no orphan pro/team records."""
@@ -679,6 +685,13 @@ class Database:
             except psycopg2.IntegrityError:
                 conn.rollback()
                 return -2
+            except psycopg2.errors.RaiseException as exc:
+                conn.rollback()
+                if exc.diag.message_primary == 'QUOTA_EXCEEDED:servers':
+                    return -1
+                if exc.diag.message_primary == 'SUBSCRIPTION_INACTIVE':
+                    return -4
+                raise
 
     def delete_server(self, s_id, owner_id):
         owner_id = self.workspace_owner(owner_id)

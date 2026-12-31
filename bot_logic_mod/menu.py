@@ -144,9 +144,12 @@ async def user_profile_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     servers = db.get_all_user_servers(uid)
     srv_count = len(servers)
+    capacity = await run_sync(db.workspace_server_limit,uid)
+    owner = await run_sync(db.workspace_owner,uid)
     active_srv = sum(1 for s in servers if s['is_active'])
 
-    txt = (f"👤 **پروفایل کاربری شما**\n➖➖➖➖➖➖➖➖➖➖\n🏷 **نام:** `{user['full_name']}`\n🆔 **آیدی عددی:** `{user['user_id']}`\n📅 **تاریخ عضویت:** `{join_str}`\n\n💳 **نوع اشتراک:** {sub_type}\n⏳ **اعتبار باقی‌مانده:** `{expiry_str}`\n🔢 **سقف مجاز سرور:** `{user['server_limit']} عدد`\n\n🖥 **وضعیت سرورها:**\n   ├ 🟢 فعال: `{active_srv}`\n   └ ⚪️ کل ثبت شده: `{srv_count}`")
+    txt = (f"👤 **پروفایل کاربری شما**\n➖➖➖➖➖➖➖➖➖➖\n🏷 **نام:** `{user['full_name']}`\n🆔 **آیدی عددی:** `{user['user_id']}`\n📅 **تاریخ عضویت:** `{join_str}`\n\n💳 **نوع اشتراک:** {sub_type}\n⏳ **اعتبار باقی‌مانده:** `{expiry_str}`\n🔢 **سقف مجاز سرور:** `{capacity} عدد`\n\n🖥 **وضعیت سرورها:**\n   ├ 🟢 فعال: `{active_srv}`\n   └ ⚪️ کل ثبت شده: `{srv_count}`")
+    if owner != uid:txt += '\n👥 سهمیه نمایش‌داده‌شده متعلق به فضای مشترک است.'
     reply_markup = keyboard.user_profile_kb()
     await safe_edit_message(update,txt,reply_markup=reply_markup,parse_mode=None)
 

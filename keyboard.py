@@ -120,7 +120,7 @@ def admin_main_kb():
         [InlineKeyboardButton("🎨 ایموجی‌های ربات", callback_data='admin_emoji_settings')],
         [InlineKeyboardButton("📡 تنظیمات مانیتورینگ تانل", callback_data='monitor_settings_panel')],
         [InlineKeyboardButton("🛠 تنظیمات و وضعیت ایجنت‌ها", callback_data='admin_agent_dashboard')],
-        [InlineKeyboardButton("🏢 مدیریت سازمانی 6.9.13", callback_data='admin_enterprise_dashboard')],
+        [InlineKeyboardButton("🏢 مدیریت سازمانی 6.9.14", callback_data='admin_enterprise_dashboard')],
         [InlineKeyboardButton("📋 عملیات سازمانی", callback_data='admin_enterprise_operations'),
          InlineKeyboardButton("🚀 انتشار Agent", callback_data='admin_enterprise_rollouts')],
         [InlineKeyboardButton("🔙 بازگشت", callback_data='v6_return')]
@@ -144,20 +144,24 @@ def admin_users_list_kb(users, page, total_pages):
     kb.append([InlineKeyboardButton("🔙 بازگشت به مدیریت", callback_data='admin_panel_main')])
     return InlineKeyboardMarkup(kb)
 
-def admin_user_manage_kb(user_id, plan_type, is_banned):
+def admin_user_manage_kb(user_id, plan_type, is_banned, commercial=False, workspace_owner=None):
     """مدیریت تکی کاربر"""
-    plan_action = "تبدیل به عادی ⬇️" if plan_type == 1 else "ارتقا به پریمیوم 💎"
+    plan_action = "💎 اعمال ظرفیت پریمیوم (حداقل ۱۰)" if commercial or plan_type == 1 else "ارتقا به پریمیوم 💎"
     
     kb = [
         [InlineKeyboardButton("➕ تمدید (30 روز)", callback_data=f'admin_u_addtime_{user_id}'),
          InlineKeyboardButton("📅 تنظیم زمان دستی", callback_data=f'admin_u_settime_{user_id}')],
-        [InlineKeyboardButton(plan_action, callback_data=f'admin_u_toggleplan_{user_id}')],
-        [InlineKeyboardButton("🔢 تغییر لیمیت سرور", callback_data=f'admin_u_limit_{user_id}')],
+        [InlineKeyboardButton(plan_action, callback_data=f'admin_u_premium_{user_id}')],
+        [InlineKeyboardButton("🔢 تغییر سهمیه شخصی سرور", callback_data=f'admin_u_limit_{user_id}')],
         [InlineKeyboardButton("مسدود/رفع مسدود", callback_data=f'admin_u_ban_{user_id}'),
          InlineKeyboardButton("🗑 حذف", callback_data=f'admin_u_del_{user_id}')],
         [InlineKeyboardButton("🖥 مشاهده لیست کامل سرورها و کیفیت 📊", callback_data=f'admin_u_servers_{user_id}')],
         [InlineKeyboardButton("🔙 بازگشت", callback_data='admin_users_page_1')]
     ]
+    if not commercial and plan_type == 1:
+        kb.insert(2,[InlineKeyboardButton("⬇️ تبدیل به عادی",callback_data=f'admin_u_normal_{user_id}')])
+    if workspace_owner is not None and int(workspace_owner)!=int(user_id):
+        kb.insert(0,[InlineKeyboardButton("👥 مدیریت سهمیه مالک فضای مشترک",callback_data=f'admin_u_manage_{workspace_owner}')])
     return InlineKeyboardMarkup(kb)
 
 def admin_pay_settings_kb(methods):

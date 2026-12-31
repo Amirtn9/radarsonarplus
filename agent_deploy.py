@@ -38,9 +38,9 @@ def agent_tls_setup(host):
     """
     try:
         ipaddress.ip_address(host)
-        san, check = f'IP:{host}', '-checkip'
+        san, check = f'IP:{host}', '-verify_ip'
     except ValueError:
-        san, check = f'DNS:{host}', '-checkhost'
+        san, check = f'DNS:{host}', '-verify_hostname'
     return f'''umask 077
 if [ -L /etc/sonar-agent ]; then echo REFUSING_SYMLINKED_TLS_DIRECTORY >&2; exit 1; fi
 install -d -m 0750 -o root -g sonar-agent /etc/sonar-agent
@@ -52,13 +52,13 @@ if [ -s /etc/sonar-agent/tls.key ] && [ -s /etc/sonar-agent/tls.crt ] &&
    key_pub=$(openssl pkey -in /etc/sonar-agent/tls.key -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{{print $1}}') &&
    [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ] &&
    openssl x509 -in /etc/sonar-agent/tls.crt -noout -checkend 604800 >/dev/null 2>&1 &&
-   openssl x509 -in /etc/sonar-agent/tls.crt -noout {check} {shlex.quote(host)} >/dev/null 2>&1; then
+   openssl verify -CAfile /etc/sonar-agent/tls.crt {check} {shlex.quote(host)} /etc/sonar-agent/tls.crt >/dev/null 2>&1; then
   echo SONAR_TLS_REUSED
 else
   stage=$(mktemp -d /etc/sonar-agent/.identity.XXXXXXXX)
   trap 'rm -rf -- "$stage"' EXIT
   openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 -subj '/CN=sonar-agent' -addext {shlex.quote('subjectAltName='+san)} -keyout "$stage/tls.key" -out "$stage/tls.crt" >/dev/null 2>&1
-  openssl x509 -in "$stage/tls.crt" -noout {check} {shlex.quote(host)} >/dev/null
+  openssl verify -CAfile "$stage/tls.crt" {check} {shlex.quote(host)} "$stage/tls.crt" >/dev/null
   chown root:sonar-agent "$stage/tls.key" "$stage/tls.crt"
   chmod 0640 "$stage/tls.key" "$stage/tls.crt"
   mv -f -- "$stage/tls.key" /etc/sonar-agent/tls.key

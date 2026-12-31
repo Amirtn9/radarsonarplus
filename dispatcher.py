@@ -149,9 +149,9 @@ def register_all_handlers(app:  Application):
             GET_LINEAR_DATA: [MessageHandler(text_filter, bot_logic.process_linear_data)],
             topics.GET_GROUP_ID_FOR_TOPICS: [MessageHandler(filters.TEXT & ~filters.COMMAND, topics.perform_group_setup)],
             
-            GET_CUSTOM_SMALL_SIZE: [MessageHandler(filters.TEXT, bot_logic.custom_small_handler)],
-            GET_CUSTOM_BIG_SIZE: [MessageHandler(filters.TEXT, bot_logic.custom_big_handler)],
-            GET_CUSTOM_BIG_INTERVAL: [MessageHandler(filters.TEXT, bot_logic.custom_int_handler)],
+            GET_CUSTOM_SMALL_SIZE: [MessageHandler(text_filter, bot_logic.custom_small_handler)],
+            GET_CUSTOM_BIG_SIZE: [MessageHandler(text_filter, bot_logic.custom_big_handler)],
+            GET_CUSTOM_BIG_INTERVAL: [MessageHandler(text_filter, bot_logic.custom_int_handler)],
             
             ADD_ADMIN_ID: [MessageHandler(text_filter, admin_panel.get_new_user_id)],
             ADD_ADMIN_DAYS: [MessageHandler(text_filter, admin_panel.get_new_user_days)],
@@ -160,7 +160,7 @@ def register_all_handlers(app:  Application):
             ADMIN_SEARCH_USER: [MessageHandler(text_filter, admin_panel.admin_search_handler)],
             ADMIN_RESTORE_DB: [MessageHandler(filters.Document.ALL, bot_logic.admin_backup_restore_handler)],
             GET_BROADCAST_MSG: [MessageHandler(filters.ALL & ~filters.COMMAND, admin_panel.admin_broadcast_send)],
-            ADMIN_GET_UID_FOR_REPORT: [MessageHandler(filters.TEXT, admin_panel.admin_report_by_uid_handler)],
+            ADMIN_GET_UID_FOR_REPORT: [MessageHandler(text_filter, admin_panel.admin_report_by_uid_handler)],
             ADMIN_AGENT_PORT_INPUT: [MessageHandler(filters.TEXT & ~filters.COMMAND, admin_panel.admin_agent_port_input)],
             
             ADD_PAY_NET: [MessageHandler(text_filter, bot_logic.get_pay_network)],
@@ -204,8 +204,8 @@ def register_all_handlers(app:  Application):
             GET_IRAN_USER: [MessageHandler(text_filter, bot_logic.get_iran_user), CallbackQueryHandler(bot_logic.cancel_handler_func, pattern='^cancel_flow$')],
             GET_IRAN_PASS: [MessageHandler(text_filter, bot_logic.get_iran_pass), CallbackQueryHandler(bot_logic.cancel_handler_func, pattern='^cancel_flow$')],
             
-            GET_JSON_CONF: [MessageHandler(filters.TEXT | filters.Document.ALL, bot_logic.process_json_config)],
-            GET_SUB_LINK: [MessageHandler(filters.TEXT, bot_logic.process_sub_link)],
+            GET_JSON_CONF: [MessageHandler(text_filter | filters.Document.ALL, bot_logic.process_json_config)],
+            GET_SUB_LINK: [MessageHandler(text_filter, bot_logic.process_sub_link)],
             GET_CONFIG_LINKS: [MessageHandler(filters.TEXT & ~filters.COMMAND, bot_logic.process_add_config)],
             GET_SUB_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, bot_logic.finalize_sub_adding)],
         },

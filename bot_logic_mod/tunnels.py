@@ -1197,7 +1197,7 @@ async def show_account_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"💳 **وضعیت اشتراک:**\n"
         f"   ├ نوع: {sub_type}\n"
         f"   ├ اعتبار: `{expiry_str}`\n"
-        f"   └ لیمیت سرور: `{user['server_limit']} عدد`\n\n"
+        f"   └ لیمیت سرور: `{db.workspace_server_limit(uid)} عدد`\n\n"
         
         f"💰 **کیف پول:**\n"
         f"   └ موجودی: `{balance:,} تومان`\n\n"

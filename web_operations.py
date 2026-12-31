@@ -140,6 +140,7 @@ def make_router(store,actor,guarded,admin_id):
             data['ws_port']=valid_agent_port(body.ws_port)
             result=store.db.add_server(uid,body.group_id,data,int(admin_id or 0))
             if result==-1:raise ValueError('Server quota exceeded')
+            if result==-4:raise ValueError('Workspace subscription is inactive')
             if result==-2:raise ValueError('Server already exists')
             if result==-3:raise ValueError('Server group is not accessible')
             if int(result)<=0:raise ValueError('Could not add server')

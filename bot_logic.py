@@ -43,5 +43,9 @@ for m in _modules:
 # Re-export from this module (legacy API)
 globals().update(_exports)
 
+# The split-module star imports also contain a legacy start proxy. Bind the
+# actual navigation entry point explicitly so /start never resolves to a wizard.
+start = _modules[1].start
+
 # Help static tools
 __all__ = sorted([k for k in _exports.keys() if not k.startswith('_')])
