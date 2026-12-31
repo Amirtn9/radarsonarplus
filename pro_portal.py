@@ -44,7 +44,7 @@ async def lifespan(application):
     finally:
         await stop_web_agent_queue()
 
-app=FastAPI(title='RadarSonarPlus 6.9.17',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+app=FastAPI(title='RadarSonarPlus 6.9.18',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 
 async def _configure_executor():
     # The event loop owns and shuts down its default executor. Giving it the
@@ -695,7 +695,7 @@ async def diagnostic_bundle(days:float=Query(default=7,ge=0.125,le=30),
     except Exception as exc:
         log.exception('Diagnostic report failed at stage=%s type=%s',stage,type(exc).__name__)
         raise HTTPException(status_code=503,detail=f'Diagnostic report unavailable at stage {stage}: {type(exc).__name__}')
-    return FileResponse(path,media_type='application/zip',filename=f'radarsonarplus-v6.9.17-full-logs-{int(days*24)}h.zip',
+    return FileResponse(path,media_type='application/zip',filename=f'radarsonarplus-v6.9.18-full-logs-{int(days*24)}h.zip',
                         background=BackgroundTask(path.unlink,missing_ok=True))
 
 class TeamUpdate(BaseModel):

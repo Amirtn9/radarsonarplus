@@ -127,11 +127,13 @@ def start_watchdog(threshold: float = 1.0) -> None:
 
 _BACKGROUND_TASKS = set()
 
-def spawn_background(context, coroutine, *, name='sonar-job'):
+def spawn_background(context, coroutine, *, name='sonar-job', update=None):
     """Keep long jobs independent of ordered Telegram conversation updates."""
     app = getattr(context, 'application', None)
     if app is not None and hasattr(app, 'create_task'):
-        task = app.create_task(coroutine, name=name)
+        options={'name':name}
+        if update is not None:options['update']=update
+        task = app.create_task(coroutine, **options)
     else:
         task = asyncio.create_task(coroutine, name=name)
     _BACKGROUND_TASKS.add(task)
@@ -147,7 +149,7 @@ def background_callback(callback):
     from functools import wraps
     @wraps(callback)
     async def handler(update, context):
-        spawn_background(context,callback(update,context),name=callback.__name__)
+        spawn_background(context,callback(update,context),name=callback.__name__,update=update)
         return None
     return handler
 

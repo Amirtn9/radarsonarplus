@@ -1,3 +1,11 @@
+# RadarSonarPlus 6.9.18 — Telegram report delivery resilience (2026-12-31)
+
+- Keep unmatched Unicode emoji intact; retry the original payload once after a definitive rejection of injected entities or button formatting, never after an ambiguous send.
+- Bound server and diagnostic reports by UTF-16 size, avoid stale message quotes, preserve plain text, handle edit confirmation without duplicating pages, and distinguish result delivery failures from remote actions.
+- Retain the original update in background server tasks and log allowlisted Bot API rejection categories, operation and application origin without raw response text.
+- Serialize Agent status edits so late progress cannot overwrite a completed result; do not label an Agent install failed solely because Telegram rejected its status.
+- Add offline delivery and mocked transport regression tests; deployed Telegram verification remains necessary.
+
 # RadarSonarPlus 6.9.17 — Admin IP API keys and operational resilience (2026-12-31)
 
 - Write-only encrypted runtime vault shared by web and bot with atomic locked writes, legacy environment fallback, explicit clearing, and key-scoped reputation cache. No restart is necessary.

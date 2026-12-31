@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sonar Radar Pro 6.9.17 | resilient GitHub deployment manager
+# Sonar Radar Pro 6.9.18 | resilient GitHub deployment manager
 # Supported: Ubuntu/Debian with systemd. Never execute remotely piped scripts as root.
 set -Eeuo pipefail
 umask 077
@@ -1776,7 +1776,7 @@ case "${1:-}" in
   --uninstall) uninstall_app;;
   --purge) purge_project;;
   --help|-h) cat <<'USAGE'
-Sonar Radar Pro 6.9.17 | Deployment Manager
+Sonar Radar Pro 6.9.18 | Deployment Manager
   sudo bash install.sh                 Interactive in-terminal deployment console
   sudo bash install.sh --check         Offline source and OS checks
   sudo bash install.sh --install       Fresh FULL installation: Bot + DB + Mini App

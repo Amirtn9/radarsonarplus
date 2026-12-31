@@ -47,7 +47,8 @@ def test_utf16_entities_preserve_formatting_and_skip_code_and_existing_custom():
     entities,changed=emoji_entities(text,existing,THEME)
     assert changed and existing[0].to_dict() in entities and existing[1].to_dict() in entities
     added=[e for e in entities if e['type']=='custom_emoji']
-    assert len(added)==2 and all(e['offset']!=offset for e in added)
+    assert len(added)==1 and added[0]['custom_emoji_id']=='333'
+    assert added[0]['offset']==len(text[:text.index('✅')].encode('utf-16-le'))//2
     entities2,changed2=emoji_entities(text,entities,THEME)
     assert entities2==entities and not changed2
 
@@ -163,3 +164,15 @@ async def test_activation_checks_real_telegram_admin_premium_before_fetch(monkey
     update=SimpleNamespace(effective_user=SimpleNamespace(id=uid,is_premium=premium),effective_message=message)
     assert not await activate_pack(update,SimpleNamespace(bot=bot),'https://t.me/addemoji/NewsEmoji')
     bot.get_sticker_set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error',["Can't parse entities: invalid custom emoji", "ENTITY_BOUNDS_INVALID", "BUTTON_DATA_INVALID"])
+async def test_definitive_format_rejection_retries_original_once(error):
+    api=TelegramAPI(errors=[error]);bot=EmojiBot('123456:synthetic-only',request=api);bot.set_emoji_theme(THEME)
+    async with bot:
+        await bot.send_message(901,'✅ آماده')
+        await bot.send_message(902,'✅ مستقل')
+    assert len(api.calls)==3
+    assert 'entities' in api.calls[0][1] and 'entities' not in api.calls[1][1]
+    assert 'entities' in api.calls[2][1]

@@ -16,7 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ExtBot, ApplicationHandlerStop, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 from telegram.request import HTTPXRequest
-from telegram_safety import safe_callback_answer
+from telegram_safety import safe_callback_answer, bad_request_code, FORMATTING_REJECTIONS
 
 log=logging.getLogger(__name__)
 SETTING='bot_custom_emoji_theme'
@@ -69,9 +69,16 @@ class EmojiTheme:
 
     def dumps(self):return json.dumps({'name':self.name,'items':self.items},ensure_ascii=False)
 
-    def choose(self,glyph='',key=''):
+    def text_id(self,glyph):
+        # Telegram requires the actual emoji represented by the document's
+        # alt glyph in text entities; arbitrary pack icons are for buttons only.
         for candidate,ident in self.items:
             if _glyph(candidate)==_glyph(glyph):return ident
+        return None
+
+    def choose(self,glyph='',key=''):
+        exact=self.text_id(glyph)
+        if exact:return exact
         # A stable theme icon decorates buttons even if the set has no exact
         # Unicode counterpart. Keep text labels and callback routes unchanged.
         index=int.from_bytes(hashlib.sha256((key or glyph).encode()).digest()[:4],'big')%len(self.items)
@@ -122,10 +129,14 @@ def emoji_entities(text,existing,theme):
     for match in EMOJI.finditer(text):
         if budget<=0:break
         start=_utf16(text[:match.start()]);length=_utf16(match[0])
-        if any(start<end and start+length>begin for begin,end in blocked):continue
-        entities.append({'type':'custom_emoji','offset':start,'length':length,'custom_emoji_id':theme.choose(match[0])})
+        ident=theme.text_id(match[0])
+        if not ident or any(start<end and start+length>begin for begin,end in blocked):continue
+        # Never cut a formatting entity at the middle of an emoji.
+        if any(start<e['offset']<start+length or start<e['offset']+e['length']<start+length for e in entities):continue
+        entities.append({'type':'custom_emoji','offset':start,'length':length,'custom_emoji_id':ident})
         budget-=1
         added=True
+    if added:entities.sort(key=lambda e:(e['offset'],-e['length']))
     return entities,added
 
 
@@ -146,10 +157,11 @@ class _EmojiHTML(HTMLParser):
         if any(tag in self.stack for tag in ('code','pre','tg-emoji','a')):
             self.parts.append(data);return
         def replace(match):
-            if self.budget<=0:return match[0]
+            ident=self.theme.text_id(match[0])
+            if self.budget<=0 or not ident:return match[0]
             self.budget-=1
             self.changed=True
-            return '<tg-emoji emoji-id="'+self.theme.choose(match[0])+'">'+match[0]+'</tg-emoji>'
+            return '<tg-emoji emoji-id="'+ident+'">'+match[0]+'</tg-emoji>'
         self.parts.append(EMOJI.sub(replace,data))
 
 
@@ -178,8 +190,7 @@ def decorate_payload(endpoint,data,theme):
 
 
 def _emoji_denial(error):
-    message=str(error).lower()
-    return any(term in message for term in ('custom emoji','custom_emoji','premium','emoji_not_allowed','emoji document'))
+    return bad_request_code(error)=='custom_emoji'
 
 
 class EmojiBot(ExtBot):
@@ -201,12 +212,14 @@ class EmojiBot(ExtBot):
         decorated,changed,markdown=decorate_payload(endpoint,data,theme)
         try:result=await super()._do_post(endpoint,decorated,**kwargs)
         except BadRequest as error:
-            # Only a definitive custom-emoji rejection is replayed. Never retry
-            # a timeout/network error: delivery may already have succeeded.
-            if not changed or not _emoji_denial(error):raise
-            self._block_emoji(target)
-            log.warning('Custom emoji rejected; using Unicode fallback')
-            return await super()._do_post(endpoint,data,**kwargs)
+            code=bad_request_code(error)
+            # Only definite formatting rejection of a modified payload permits
+            # replay of the untouched original. Never retry ambiguous timeouts.
+            if not changed or code not in FORMATTING_REJECTIONS:raise
+            log.warning('Telegram decoration rejected; reason=%s; trying original payload',code)
+            result=await super()._do_post(endpoint,data,**kwargs)
+            if code=='custom_emoji':self._block_emoji(target)
+            return result
         if markdown and isinstance(result,dict) and result.get('message_id') and result.get('chat'):
             field='text' if 'text' in result else 'caption'
             text=result.get(field)

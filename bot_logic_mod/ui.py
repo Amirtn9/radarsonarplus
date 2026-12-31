@@ -80,18 +80,14 @@ async def cancel_handler_func(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     from logging_config import redact
     from telegram.error import NetworkError
+    from telegram_safety import bad_request_code, EXPECTED_DELIVERY_REJECTIONS
     error=context.error
     # Telegram frequently expires callback query IDs when a busy event loop delays
     # an acknowledgement. These are expected transport/UI races, not application
     # crashes; do not send duplicate admin alerts for them.
+    reason=None
     if isinstance(error, BadRequest):
-        message = str(error).lower()
-        if any(token in message for token in (
-            'query is too old', 'query id is invalid', 'query is not found',
-            'response timeout expired', 'message is not modified',
-        )):
-            logger.debug('Ignored expected Telegram callback/message race')
-            return
+        reason=bad_request_code(error)
     # No update/message text, callback payload, command, credentials or locals are serialized.
     frames=traceback.extract_tb(error.__traceback__) if error and error.__traceback__ else []
     if isinstance(error, NetworkError) and not isinstance(error, BadRequest):
@@ -104,7 +100,27 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     location=' → '.join(f'{os.path.basename(f.filename)}:{f.lineno}:{f.name}' for f in frames[-8:])
     uid=getattr(getattr(update,'effective_user',None),'id',None)
-    summary=f'Error type={type(error).__name__} user={uid} at={location}'
+    # Include the last app-owned frame, not only Telegram internals.
+    app_frames=[f for f in frames if '/bot_logic_mod/' in f.filename.replace('\\','/') or
+                os.path.basename(f.filename) in ('cronjobs.py','admin_panel.py')]
+    if not app_frames:
+        app_frames=[f for f in frames if os.path.basename(f.filename) in ('runtime.py','bot_emoji.py','report_delivery.py')]
+    origin=(f'{os.path.basename(app_frames[-1].filename)}:{app_frames[-1].lineno}:{app_frames[-1].name}' if app_frames else 'unknown')
+    action=None
+    query=getattr(update,'callback_query',None)
+    data=getattr(query,'data',None)
+    if isinstance(data,str) and data.startswith('act_'):
+        try:
+            from access_policy import parse_server_action
+            action=parse_server_action(data)[0]
+        except ValueError:pass
+    summary=f'Error type={type(error).__name__} user={uid} origin={origin}'
+    if reason:summary+=f' reason={reason}'
+    if action:summary+=f' action={action}'
+    summary+=f' at={location}'
+    if reason in EXPECTED_DELIVERY_REJECTIONS:
+        logger.warning('Telegram delivery rejected; %s',redact(summary))
+        return
     logger.error('%s',redact(summary))
     if SUPER_ADMIN_ID:
         try:

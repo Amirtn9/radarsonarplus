@@ -630,6 +630,7 @@ async def server_detail(update: Update, context: ContextTypes.DEFAULT_TYPE, cust
     spawn_background(context, heavy_process_task())
 
 async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from report_delivery import deliver_plain_report, reply_plain
     data = update.callback_query.data
     try:
         act, sid, argument = parse_server_action(data)
@@ -642,7 +643,7 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_answer(update.callback_query, '⛔ سرور یافت نشد یا متعلق به شما نیست.',show_alert=True)
         return
     parts = data.split('_')
-    user = db.get_user(uid)
+    user = await run_sync(db.get_user,uid)
     is_premium = has_premium(user, uid, SUPER_ADMIN_ID)
 
     LOCKED_FEATURES = ['installscript']
@@ -656,10 +657,9 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if act in ('fullreport','datacenter','checkhost','ipreputation'):
         from ip_reputation import lookup_ip, format_reputation
-        from report_delivery import chunks
         await safe_answer(update.callback_query, 'در حال استعلام از API خارجی…')
         message = update.callback_query.message
-        wait_msg = await message.reply_text('⏳ در حال تحلیل چندمنبعی IP؛ فقط IP عمومی به سرویس‌های فعال ارسال می‌شود. فهرست Tor به‌صورت محلی مقایسه می‌شود.' if act=='ipreputation' else '⏳ در حال استعلام؛ تنها آدرس عمومی سرور به سرویس خارجی ارسال می‌شود.')
+        wait_msg = await reply_plain(message,'⏳ در حال تحلیل چندمنبعی IP؛ فقط IP عمومی به سرویس‌های فعال ارسال می‌شود. فهرست Tor به‌صورت محلی مقایسه می‌شود.' if act=='ipreputation' else '⏳ در حال استعلام؛ تنها آدرس عمومی سرور به سرویس خارجی ارسال می‌شود.',operation=act)
         loop = asyncio.get_running_loop()
         try:
             if act == 'fullreport':
@@ -686,13 +686,7 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception as exc:
             logger.warning('External server report failed: %s',type(exc).__name__)
             report = 'استعلام ناموفق بود؛ نتیجه نامشخص است. دوباره تلاش کنید.'
-        pages = list(chunks(report))
-        try:
-            await wait_msg.edit_text(pages[0],parse_mode=None)
-        except Exception:
-            await message.reply_text(pages[0],parse_mode=None)
-        for page in pages[1:]:
-            await message.reply_text(page,parse_mode=None)
+        await deliver_plain_report(message,report,progress=wait_msg,operation=act)
         return
 
     if srv['password']:
@@ -724,68 +718,77 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception as e:
                 logger.error(f"Reboot Error: {e}")
 
-        spawn_background(context, do_reboot())
+        spawn_background(context, do_reboot(),name=act,update=update)
     elif act == 'editexpiry':
         await edit_expiry_start(update, context)
 
     elif act == 'chart':
-        await update.callback_query.message.reply_text("📊 **در حال ترسیم نمودار...**")
+        message=update.callback_query.message
+        if await reply_plain(message,"📊 در حال ترسیم نمودار...",operation=act) is None:return
         stats = await loop.run_in_executor(EXECUTOR, db.get_server_stats, sid)
         if not stats:
-            await update.callback_query.message.reply_text("❌ داده‌ای برای رسم نمودار موجود نیست.")
+            await reply_plain(message,"❌ داده‌ای برای رسم نمودار موجود نیست.",operation=act)
             return
         
         # تولید نمودار نیازی به وب‌سوکت ندارد، پس در Executor اجرا می‌شود
         photo = await loop.run_in_executor(EXECUTOR, StatsManager.generate_plot, srv['name'], stats)
         if photo:
-            await update.callback_query.message.reply_photo(photo=photo, caption=f"📊 مصرف منابع: **{srv['name']}**")
+            from telegram_safety import BadRequest, NetworkError, bad_request_code
+            try:
+                await message.reply_photo(photo=photo,caption=f"📊 مصرف منابع: {srv['name'][:400]}",parse_mode=None,do_quote=False)
+            except BadRequest as exc:
+                logger.warning("Chart delivery rejected; reason=%s",bad_request_code(exc))
+                await reply_plain(message,"❌ تلگرام تصویر نمودار را نپذیرفت.",operation=act)
+            except NetworkError:
+                logger.warning("Chart delivery unconfirmed; no resend")
         else:
-            await update.callback_query.message.reply_text("❌ خطا در تولید تصویر نمودار.")
+            await reply_plain(message,"❌ خطا در تولید تصویر نمودار.",operation=act)
 
     elif act == 'speedtest':
-        await update.callback_query.message.reply_text(
-            "🚀 **تست سرعت آغاز شد...**\n(نتیجه پس از پایان ارسال می‌شود، می‌توانید به کارهای دیگر برسید)")
+        message=update.callback_query.message
+        if await reply_plain(message,"🚀 تست سرعت آغاز شد… نتیجه پس از پایان ارسال می‌شود.",operation=act) is None:return
         
         # ✅ اصلاح شده: استفاده از Async Wrapper برای وب‌سوکت
         async def do_speedtest():
             ok, out = await ServerMonitor.run_speedtest(srv['ip'], srv['port'], srv['username'], real_pass)
-            await context.bot.send_message(update.effective_chat.id, f"🚀 نتیجه تست سرعت:\n\n{out}")
+            await deliver_plain_report(message,f"{'✅' if ok else '❌'} نتیجه تست سرعت:\n\n{out}",operation=act)
         
-        spawn_background(context, do_speedtest())
+        spawn_background(context, do_speedtest(),name=act,update=update)
 
     elif act == 'installspeed':
-        await update.callback_query.message.reply_text("📥 **نصب ابزار Speedtest در پس‌زمینه آغاز شد...**")
+        message=update.callback_query.message
+        if await reply_plain(message,"📥 نصب ابزار Speedtest در پس‌زمینه آغاز شد…",operation=act) is None:return
         
         # ✅ اصلاح شده: استفاده از Async Wrapper برای وب‌سوکت
         async def do_install_speed():
-            await ServerMonitor.install_speedtest(srv['ip'], srv['port'], srv['username'], real_pass)
-            await context.bot.send_message(update.effective_chat.id, "✅ نصب Speedtest انجام شد.")
+            ok,out=await ServerMonitor.install_speedtest(srv['ip'], srv['port'], srv['username'], real_pass)
+            await deliver_plain_report(message,("✅ نصب Speedtest انجام شد." if ok else "❌ نصب Speedtest ناموفق بود.")+"\n"+str(out),operation=act)
             
-        spawn_background(context, do_install_speed())
+        spawn_background(context, do_install_speed(),name=act,update=update)
 
     elif act == 'repoupdate':
-        await update.callback_query.message.reply_text(
-            "📦 **آپدیت مخازن در حال انجام است...**\n(لطفاً صبور باشید، نتیجه ارسال می‌شود)")
+        message=update.callback_query.message
+        if await reply_plain(message,"📦 آپدیت مخازن در حال انجام است… نتیجه ارسال می‌شود.",operation=act) is None:return
         
         # ✅ اصلاح شده: استفاده از Async Wrapper برای وب‌سوکت
         async def do_repo_update():
             ok, out = await ServerMonitor.repo_update(srv['ip'], srv['port'], srv['username'], real_pass)
             status = "✅" if ok else "❌"
-            await context.bot.send_message(update.effective_chat.id, f"{status} نتیجه آپدیت مخازن:\n{out}")
+            await deliver_plain_report(message,f"{status} نتیجه آپدیت مخازن:\n{out}",operation=act)
             
-        spawn_background(context, do_repo_update())
+        spawn_background(context, do_repo_update(),name=act,update=update)
 
     elif act == 'fullupdate':
-        await update.callback_query.message.reply_text(
-            "💎 **آپدیت کامل سیستم آغاز شد!**\n⚠️ این عملیات ممکن است ۱۰ تا ۲۰ دقیقه زمان ببرد.\nنتیجه پس از پایان ارسال خواهد شد.")
+        message=update.callback_query.message
+        if await reply_plain(message,"💎 آپدیت کامل سیستم آغاز شد!\n⚠️ این عملیات ممکن است ۱۰ تا ۲۰ دقیقه طول بکشد.",operation=act) is None:return
         
         # ✅ اصلاح شده: استفاده از Async Wrapper برای وب‌سوکت
         async def do_full_update():
             ok, out = await ServerMonitor.full_system_update(srv['ip'], srv['port'], srv['username'], real_pass)
             status = "✅" if ok else "❌"
-            await context.bot.send_message(update.effective_chat.id, f"{status} نتیجه آپدیت کامل:\n{out}")
+            await deliver_plain_report(message,f"{status} نتیجه آپدیت کامل:\n{out}",operation=act)
             
-        spawn_background(context, do_full_update())
+        spawn_background(context, do_full_update(),name=act,update=update)
 
     elif act == 'clearcache':
         try:
@@ -798,24 +801,23 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await server_detail(update, context)
 
     elif act == 'cleandisk':
-        await update.callback_query.message.reply_text(
-            "🧹 **پاکسازی دیسک آغاز شد...**\n"
+        message=update.callback_query.message
+        progress=await reply_plain(message,
+            "🧹 پاکسازی دیسک آغاز شد...\n"
             "این عملیات شامل حذف:\n"
             "- پکیج‌های بلااستفاده (Autoremove)\n"
             "- کش پکیج‌ها (Apt Clean)\n"
             "- لاگ‌های قدیمی (Journalctl)\n"
-            "- فایل‌های موقت (Tmp)\n\n"
-            "⏳ لطفاً صبر کنید..."
+            "⏳ لطفاً صبر کنید...",operation=act
         )
+        if progress is None:return
         
         # ✅ اصلاح شده: فراخوانی مستقیم تابع Async و دریافت خروجی
         ok, result = await ServerMonitor.clean_disk_space(srv['ip'], srv['port'], srv['username'], real_pass)
         
-        if ok:
-            await update.callback_query.message.reply_text(
-                f"✅ **پاکسازی با موفقیت انجام شد.**\n💾 نتیجه: `{result}`", parse_mode='Markdown')
-        else:
-            await update.callback_query.message.reply_text(f"❌ خطا در پاکسازی:\n{result}")
+        await deliver_plain_report(message,
+            ("✅ پاکسازی با موفقیت انجام شد.\n💾 نتیجه: " if ok else "❌ خطا در پاکسازی:\n")+str(result),
+            progress=progress,operation=act)
         await server_detail(update, context)
 
     elif act == 'dns':
@@ -835,8 +837,9 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif act in ('installscript', 'installagent'):
         await safe_answer(update.callback_query, 'نصب/تعمیر ایجنت در پس‌زمینه آغاز شد.')
-        message = await update.effective_message.reply_text('⏳ بررسی SSH، نصب ایجنت و آزمون WSS آغاز شد.')
-        spawn_background(context, _install_saved_server(context, uid, dict(srv), message), name=f'agent-{sid}')
+        message = await reply_plain(update.effective_message,'⏳ بررسی SSH، نصب ایجنت و آزمون WSS آغاز شد.',operation=act)
+        if message is None:return
+        spawn_background(context, _install_saved_server(context, uid, dict(srv), message), name=f'agent-{sid}',update=update)
     elif act == 'agentlog':
         await safe_answer(update.callback_query, )
         async def show_log():
@@ -844,8 +847,8 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                       'journalctl -u sonar-agent -n 50 --no-pager --output=short',30)
             from logging_config import redact
             text = redact(str(text))[-3200:]
-            await context.bot.send_message(update.effective_chat.id,('📜 لاگ ایجنت:\n' if ok else '❌ دریافت لاگ ناموفق:\n')+text)
-        spawn_background(context,show_log(),name=f'agent-log-{sid}')
+            await deliver_plain_report(update.effective_message,('📜 لاگ ایجنت:\n' if ok else '❌ دریافت لاگ ناموفق:\n')+text,operation=act)
+        spawn_background(context,show_log(),name=f'agent-log-{sid}',update=update)
 
 async def set_config_cron_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """ذخیره تنظیمات زمان‌بندی کانفیگ"""
@@ -1322,10 +1325,18 @@ async def confirm_ssh_host_input(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def _install_saved_server(context, uid, server, message):
+    from report_delivery import edit_plain_status
+    from logging_config import redact
+    progress_lock=asyncio.Lock()
+    finished=False
+    async def publish_progress(text):
+        async with progress_lock:
+            if not finished:
+                await edit_plain_status(message,text,operation='agent_progress')
     try:
         current=await run_sync(db.get_server_for_user,server['id'],uid,SUPER_ADMIN_ID)
         if not current:
-            await message.edit_text('⛔ سرور حذف شده یا دسترسی تغییر کرده است.')
+            await edit_plain_status(message,'⛔ سرور حذف شده یا دسترسی تغییر کرده است.',operation='agent')
             return
         port=valid_agent_port(server.get('ws_port') or AGENT_PORT)
         loop=asyncio.get_running_loop()
@@ -1334,20 +1345,25 @@ async def _install_saved_server(context, uid, server, message):
             import time as _time
             if _time.monotonic()-progress_stamp[0]<2 and stage not in ('failed','success','fallback','transfer'):return
             progress_stamp[0]=_time.monotonic()
-            asyncio.run_coroutine_threadsafe(message.edit_text(f'🛰 نصب Agent | {server["name"]}\n🔹 {stage}: {detail[:210]}'),loop)
+            asyncio.run_coroutine_threadsafe(publish_progress(f'🛰 نصب Agent | {str(server["name"])[:400]}\n🔹 {stage}: {redact(str(detail))[:210]}'),loop)
         ok,detail=await run_sync(ServerMonitor.install_agent_service,server['ip'],server['port'],server['username'],sec.decrypt(server['password']),port, progress=progress)
         if ok and server.get('_activate_monitor_node') and uid==SUPER_ADMIN_ID:
             await run_sync(db.activate_monitor_node,server['id'],uid)
         await run_sync(db.update_server_error,server['id'],'' if ok else str(detail))
-        await message.edit_text(('✅ نصب و اتصال ایجنت تأیید شد.\n' if ok else '⚠️ سرور ثبت شده، اما ایجنت آماده نشد.\n')+str(detail)[:2200],
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton('🖥 جزئیات سرور',callback_data=f'detail_{server["id"]}')],
-                [InlineKeyboardButton('⬅️ بخش سرورها', callback_data='v6_return')]]))
+        async with progress_lock:
+            finished=True
+            await edit_plain_status(message,('✅ نصب و اتصال ایجنت تأیید شد.\n' if ok else '⚠️ سرور ثبت شده، اما ایجنت آماده نشد.\n')+redact(str(detail))[:1600],
+                operation='agent_result',reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton('🖥 جزئیات سرور',callback_data=f'detail_{server["id"]}')],
+                    [InlineKeyboardButton('⬅️ بخش سرورها', callback_data='v6_return')]]))
     except asyncio.CancelledError:
+        finished=True
         raise
     except Exception as exc:
         logger.error('Agent job failed server=%s type=%s',server.get('id'),type(exc).__name__)
-        await message.edit_text('❌ نصب ایجنت با خطای داخلی متوقف شد؛ از جزئیات سرور دوباره نصب/رفع ایجنت را اجرا کنید.')
+        async with progress_lock:
+            finished=True
+            await edit_plain_status(message,'❌ نصب ایجنت با خطای داخلی متوقف شد؛ از جزئیات سرور دوباره نصب/رفع ایجنت را اجرا کنید.',operation='agent_error')
 
 
 async def existing_ssh_host_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
