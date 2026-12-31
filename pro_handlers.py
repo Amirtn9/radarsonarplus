@@ -376,13 +376,15 @@ async def probe(update,context):
     if now-_LAST_ACTION.get(('probe',uid),0)<60:
         await display(update,'⏳ فاصله بین تست‌های دستی باید حداقل ۶۰ ثانیه باشد.');return
     _LAST_ACTION[('probe',uid)]=now
-    monitors=await invoke(store.db.execute,'SELECT * FROM servers WHERE is_monitor_node=1 AND is_active=1 AND owner_id IN (%s,%s) ORDER BY id LIMIT 2',(owner,SUPER_ADMIN_ID),fetch='all')
+    from monitor_fleet import available_probe_nodes,probe_node_label
+    monitors=await invoke(available_probe_nodes,store.db,SUPER_ADMIN_ID,owner)
+    monitors=monitors[:2]
     if not monitors:await display(update,'نود مانیتورینگ فعالی تنظیم نشده است.');return
     from tunnel_logic import tunnel_manager
     from pro_jobs import _record
     texts=[]
     for monitor in monitors:
-        label=f"{monitor.get('location_type') or 'unknown'}:{monitor.get('name') or monitor['id']}:{monitor['id']}"[:80]
+        label=probe_node_label(owner,monitor,SUPER_ADMIN_ID)
         try:
             ok,data=await asyncio.wait_for(tunnel_manager._test_via_ws(monitor,cfg['link'],size=.25,timeout=35,owner_id=owner),timeout=42)
             result=data if ok and isinstance(data,dict) else {'status':'Unknown'}

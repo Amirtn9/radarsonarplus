@@ -102,7 +102,7 @@ function launch(){
    versionChecks++;assert.deepEqual(route.request().postDataJSON().server_ids,[1,2]);
    return route.fulfill({json:{expected_version:'6.9.10',nodes:[
     {id:1,name:'Current agent',state:'current',agent_version:'6.9.10',agent_protocol:2,
-     agent_build:'a'.repeat(64),xray_version:'v26.10.31',xray_version_state:'current',
+     agent_build:'a'.repeat(64),xray_version:'v26.12.31',xray_version_state:'current',
      xray_compat_version:'v26.6.27',xray_compat_version_state:'current',checked_at:new Date().toISOString()},
     {id:2,name:'Offline agent',state:'unknown',xray_version_state:'unknown',
      xray_compat_version_state:'unknown',checked_at:new Date().toISOString()}

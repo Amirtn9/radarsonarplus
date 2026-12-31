@@ -27,10 +27,6 @@ def _snapshot():
     """
     batch=max(1,min(100,int(os.getenv('SONAR_PROBE_OWNER_BATCH','10'))))
     with store.db.get_connection() as (conn,cur):
-        cur.execute("""SELECT s.id,s.ip,s.ws_port,s.password,s.name,s.location_type,s.owner_id
-                       FROM servers s WHERE s.is_monitor_node=1 AND s.is_active=1
-                       ORDER BY s.id""")
-        monitors=[dict(r) for r in cur.fetchall()]
         cur.execute("""INSERT INTO pro_job_cursors(name,last_id) VALUES('multi_probe',0)
                     ON CONFLICT DO NOTHING""")
         cur.execute("SELECT last_id FROM pro_job_cursors WHERE name='multi_probe' FOR UPDATE")
@@ -47,7 +43,7 @@ def _snapshot():
         if users:
             cur.execute("UPDATE pro_job_cursors SET last_id=%s,updated_at=NOW() WHERE name='multi_probe'",(users[-1],))
         conn.commit()
-        return monitors,users
+        return users
 
 
 def _rotate_monitors(uid, monitors, limit=2):
@@ -170,7 +166,8 @@ async def _do_probe(uid,cfg,monitor,sem,user_sem,context=None):
                 result=data if ok and isinstance(data,dict) else {'status':'Unknown'}
             except Exception:
                 result={'status':'Unknown'}
-            region=f"{monitor.get('location_type') or 'unknown'}:{monitor.get('name') or monitor['id']}:{monitor['id']}"[:80]
+            from monitor_fleet import probe_node_label
+            region=probe_node_label(uid,monitor,SUPER_ADMIN_ID)
             try:
                 await asyncio.to_thread(_record,uid,cfg['id'],region,result,expected_revision=cfg['config_revision'])
             except Exception:log.exception('Probe persistence error user=%s config=%s',uid,cfg['id'])
@@ -180,8 +177,9 @@ async def multi_probe_job(context):
     if 'probe' in _RUNNING:return
     _RUNNING.add('probe')
     try:
-        monitors,users=await asyncio.to_thread(_snapshot)
-        if not monitors or not users:return
+        users=await asyncio.to_thread(_snapshot)
+        if not users:return
+        from monitor_fleet import available_probe_nodes
         # _snapshot already claims a bounded and fair persisted owner batch.
         global_sem=asyncio.Semaphore(6)
         # Round robin users: don't let one owner's batch block every other owner.
@@ -192,7 +190,8 @@ async def multi_probe_job(context):
             configs=await asyncio.to_thread(_select_configs,uid)
             if not configs:continue
             user_sem=asyncio.Semaphore(2)
-            permitted=await asyncio.to_thread(_rotate_monitors,uid,[m for m in monitors if m['owner_id'] in (uid,SUPER_ADMIN_ID)])
+            candidates=await asyncio.to_thread(available_probe_nodes,store.db,SUPER_ADMIN_ID,uid)
+            permitted=await asyncio.to_thread(_rotate_monitors,uid,candidates)
             if not permitted:continue
             user_jobs.append((uid,configs,user_sem,permitted))
         # Limit to 2 regions for bounded cost; labels originate from configured monitor nodes.

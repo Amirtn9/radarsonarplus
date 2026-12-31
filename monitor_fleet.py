@@ -64,7 +64,7 @@ def policy(db):
 
 
 def available(db, admin_id, user_id=None):
-    """Only opted-in Iran servers, never credentials or private ownership data."""
+    """Iran test nodes: the administrator's approved nodes plus opted-in nodes."""
     uid = int(user_id or admin_id)
     owner = int(db.workspace_owner(uid))
     query = '''SELECT s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type,
@@ -73,19 +73,25 @@ def available(db, admin_id, user_id=None):
                f.error_code,(SELECT COUNT(*) FROM monitor_fleet_test_leases l WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight,f.completed_tests,f.successful_tests,f.consecutive_failures,f.admin_only,f.relay_ready
             FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
             WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id) AND s.location_type='ir'
-              AND (s.owner_id=%s OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))
             ORDER BY s.id'''
     if uid==int(admin_id):
-        query=query.replace('AND (s.owner_id=%s OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))', '')
         rows=db.execute(query,fetch='all')
     else:
-        rows=db.execute(query,(owner,),fetch='all')
+        query=query.replace(
+            'ORDER BY s.id',
+            '''AND (s.owner_id=%s
+                 OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
+                 OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))
+            ORDER BY s.id''')
+        rows=db.execute(query,(owner,int(admin_id)),fetch='all')
     result = [dict(r) for r in rows]
     if uid != int(admin_id):
-        # Another tenant's node becomes visible only AFTER their offer is
-        # approved and enabled. Never leak pending offers.
+        # Administrator-owned nodes are platform infrastructure. Other owners'
+        # nodes remain private unless they explicitly offered them and the
+        # administrator approved the offer.
         result = [r for r in result if int(r['owner_id']) == owner or
-                  (r['enabled'] and r['approved_by'] is not None and not r.get('admin_only',False))]
+                  (r['enabled'] and r['approved_by'] is not None and
+                   (not r.get('admin_only',False) or int(r['owner_id'])==int(admin_id)))]
     return result
 
 
@@ -93,7 +99,7 @@ def available(db, admin_id, user_id=None):
 
 
 def available_workspace_nodes(db, admin_id, user_id=None):
-    """UI pool view for both regions; pending offers remain visible only to owner/admin."""
+    """UI pool view; admin infrastructure and explicitly shared Agents are public."""
     uid=int(user_id or admin_id)
     owner=int(db.workspace_owner(uid))
     query='''SELECT s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type,
@@ -105,19 +111,49 @@ def available_workspace_nodes(db, admin_id, user_id=None):
         COALESCE(a.agent_token,'')<>'' AS token_configured
       FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
       LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
-      WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
-        AND (s.owner_id=%s OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))
+      WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
+        AND s.location_type IN ('ir','ext')
       ORDER BY f.route_priority,s.id'''
     if uid==int(admin_id):
-        query=query.replace('AND (s.owner_id=%s OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))','')
         rows=db.execute(query,fetch='all')
     else:
-        rows=db.execute(query,(owner,),fetch='all')
+        query=query.replace(
+            'ORDER BY f.route_priority,s.id',
+            '''AND (s.owner_id=%s
+                 OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
+                 OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only))
+        ORDER BY f.route_priority,s.id''')
+        rows=db.execute(query,(owner,int(admin_id)),fetch='all')
     result=[dict(r) for r in (rows or [])]
     if uid!=int(admin_id):
         result=[r for r in result if int(r['owner_id'])==owner or
-                (r.get('enabled') and r.get('approved_by') is not None and not r.get('admin_only',False))]
+                (r.get('enabled') and r.get('approved_by') is not None and
+                 (not r.get('admin_only',False) or int(r['owner_id'])==int(admin_id)))]
     return result
+
+
+def available_probe_nodes(db, admin_id, user_id=None):
+    """Return approved, recently healthy probe Agents visible to this workspace."""
+    strategy=policy(db)
+    rows=available_workspace_nodes(db,admin_id,user_id)
+    return sorted(
+        (row for row in rows
+         if row.get('enabled') and row.get('approved_by') is not None
+         and score(row,strategy)!=math.inf),
+        key=lambda row:(
+            int(row['route_priority'] if row.get('route_priority') is not None else 100),
+            score(row,strategy),int(row['id'])),
+    )
+
+
+def probe_node_label(user_id, node, admin_id):
+    owner=int(node.get('owner_id') or user_id)
+    if int(user_id)!=int(admin_id) and owner!=int(user_id):
+        label='platform' if owner==int(admin_id) else 'shared'
+    else:
+        label=node.get('name') or node['id']
+    return f"{node.get('location_type') or 'unknown'}:{label}:{node['id']}"[:80]
+
 
 def relay_candidates(db, admin_id):
     """All admin-approved, TLS-enrolled Agent nodes in either region for health probes."""
@@ -181,8 +217,10 @@ def available_relay_nodes(db, admin_id, *, user_id=None, exclude_ip=None):
         item=dict(row)
         if exclude_ip and str(item.get('ip'))==str(exclude_ip):
             continue
-        # Non-admin workflows may only use explicitly shared Agents, never admin-only egress.
-        if effective_user!=int(admin_id) and item.get('admin_only'):
+        # Administrator-owned Agents are shared platform infrastructure;
+        # another owner's admin-only Agent remains private.
+        if (effective_user!=int(admin_id) and item.get('admin_only')
+                and int(item['owner_id'])!=int(admin_id)):
             continue
         if score(item,strategy)==math.inf:
             continue
@@ -380,9 +418,13 @@ def select_monitor_in_cursor(cur,uid,admin_id):
           f.last_probe_at,f.cpu_pct,f.latency_ms,f.admin_only,
           (SELECT COUNT(*) FROM monitor_fleet_test_leases l WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight,f.completed_tests,f.successful_tests
           FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
-          WHERE s.is_active=1 AND s.location_type='ir'
-          AND (s.owner_id=%s OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only) OR %s=%s)''',
-          (owner,int(uid),int(admin_id)))
+          WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
+          AND s.location_type='ir'
+          AND (s.owner_id=%s
+               OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
+               OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only)
+               OR %s=%s)''',
+          (owner,int(admin_id),int(uid),int(admin_id)))
         node=choose(cur.fetchall(),strategy,int(uid))
         if node:
             cur.execute('SELECT * FROM servers WHERE id=%s AND is_active=1',(int(node['id']),))
@@ -413,9 +455,13 @@ def claim_test_node(db,uid,admin_id):
           (SELECT COUNT(*) FROM monitor_fleet_test_leases l
            WHERE l.server_id=f.server_id AND l.expires_at>NOW()) AS inflight
           FROM monitor_fleet_nodes f JOIN servers s ON s.id=f.server_id
-          WHERE s.is_active=1 AND s.location_type='ir'
-          AND (s.owner_id=%s OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only) OR %s=%s)''',
-          (owner,int(uid),int(admin_id)))
+          WHERE s.is_active=1 AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
+          AND s.location_type='ir'
+          AND (s.owner_id=%s
+               OR (s.owner_id=%s AND f.enabled=TRUE AND f.approved_by IS NOT NULL)
+               OR (f.enabled=TRUE AND f.approved_by IS NOT NULL AND NOT f.admin_only)
+               OR %s=%s)''',
+          (owner,int(admin_id),int(uid),int(admin_id)))
         candidate=choose(cur.fetchall(),strategy,int(uid))
         if not candidate:
             conn.rollback();return None

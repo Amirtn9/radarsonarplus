@@ -5,6 +5,8 @@
 - Make selection independent from enabled state, prevent duplicate mutations, and use one transaction for an approval/disable batch. Require a matching TLS/token Agent identity and retain owner opt-in, role, region and health restrictions.
 - Give server owners a complete owner-scoped consent list with one-time offer and revoke controls; no opt-in is created by an administrator on another owner's behalf.
 - Add mock API and DOM regressions, and responsive browser tests for CI. No production hosts or credentials are used in tests.
+- Allow customers and scheduled probes to use enabled, approved administrator-owned Agents, including admin-only platform nodes; keep other customers' admin-only Agents private and mask infrastructure identity in customer results.
+- Pin Xray v26.12.31 for future Agent installs/repairs; adapt losslessly supported single-server outbound profiles to the new flat settings schema and reject unsupported multi-endpoint profiles. Existing Agents are not remotely upgraded or restarted; retain v26.6.27 for the explicitly scoped plaintext compatibility path.
 
 # RadarSonarPlus 6.9.18 — Telegram report delivery resilience (2026-12-31)
 

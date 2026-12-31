@@ -1,14 +1,14 @@
 {
-  "version": "v26.10.31",
-  "source": "https://github.com/XTLS/Xray-core/releases/tag/v26.10.31",
+  "version": "v26.12.31",
+  "source": "https://github.com/XTLS/Xray-core/releases/tag/v26.12.31",
   "assets": {
     "x86_64": {
-      "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip",
-      "sha256": "e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214"
+      "url": "https://github.com/XTLS/Xray-core/releases/download/v26.12.31/Xray-linux-64.zip",
+      "sha256": "0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd"
     },
     "aarch64": {
-      "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-arm64-v8a.zip",
-      "sha256": "1811c8f1da0c3b6dc707ebaf1c8390e987ba39859a8f0a7aadd8526157f2ec8d"
+      "url": "https://github.com/XTLS/Xray-core/releases/download/v26.12.31/Xray-linux-arm64-v8a.zip",
+      "sha256": "4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03"
     }
   },
   "compatibility": {

@@ -840,6 +840,47 @@ def needs_compatibility_core(profile):
     return False
 
 
+def _normalize_latest_outbounds(config):
+    """Translate legacy single-server outbounds to Xray's flat settings schema."""
+    containers={
+        'vless':'vnext',
+        'vmess':'vnext',
+        'trojan':'servers',
+        'shadowsocks':'servers',
+    }
+    for outbound in config.get('outbounds') or ([config] if config.get('protocol') else []):
+        if not isinstance(outbound,dict):
+            continue
+        legacy_key=containers.get(outbound.get('protocol'))
+        settings=outbound.get('settings')
+        if not legacy_key or not isinstance(settings,dict) or legacy_key not in settings:
+            continue
+        endpoints=settings[legacy_key]
+        if not isinstance(endpoints,list) or len(endpoints)!=1 or not isinstance(endpoints[0],dict):
+            raise ValueError('XRAY_CONFIG_UNSUPPORTED')
+        endpoint=copy.deepcopy(endpoints[0])
+        user_fields={}
+        if outbound['protocol'] in ('vless','vmess'):
+            users=endpoint.pop('users',None)
+            if not isinstance(users,list) or len(users)!=1 or not isinstance(users[0],dict):
+                raise ValueError('XRAY_CONFIG_UNSUPPORTED')
+            user_fields=copy.deepcopy(users[0])
+            if outbound['protocol']=='vmess':
+                alter_id=user_fields.pop('alterId',0)
+                if alter_id not in (0,'0',None):
+                    raise ValueError('XRAY_CONFIG_UNSUPPORTED')
+        else:
+            users=endpoint.pop('users',None)
+            if users is not None:
+                if not isinstance(users,list) or len(users)!=1 or not isinstance(users[0],dict):
+                    raise ValueError('XRAY_CONFIG_UNSUPPORTED')
+                user_fields=copy.deepcopy(users[0])
+        flat={key:copy.deepcopy(value) for key,value in settings.items() if key!=legacy_key}
+        flat.update(endpoint)
+        flat.update(user_fields)
+        outbound['settings']=flat
+
+
 @lru_cache(maxsize=8)
 def _binary_version(path,mtime_ns,size):
     try:
@@ -902,6 +943,13 @@ def test_config_logic(outbound, dl_size_mb=0.5):
     core_output = None
     try:
         full_conf=build_probe_config(outbound,local_port)
+        if not compat:
+            try:
+                _normalize_latest_outbounds(full_conf)
+            except ValueError:
+                return {"status":"Unknown","msg":"XRAY_CONFIG_UNSUPPORTED",
+                        "error_code":"XRAY_CONFIG_UNSUPPORTED","ping":0,"jitter":0,
+                        "down":None,"up":None,"score":0}
         fd=os.open(conf_file, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
         with os.fdopen(fd,'w') as f:
             json.dump(full_conf, f)

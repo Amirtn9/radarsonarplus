@@ -78,6 +78,41 @@ def test_plaintext_is_explicitly_scoped_to_compatibility_core():
     assert not agent.needs_compatibility_core(localhost)
 
 
+def test_latest_core_flattens_single_server_outbounds_without_mutating_input():
+    profiles=[
+        {'protocol':'vless','settings':{'vnext':[{'address':'vless.example','port':443,
+            'users':[{'id':UUID,'encryption':'none','flow':'xtls-rprx-vision'}]}]}},
+        {'protocol':'vmess','settings':{'vnext':[{'address':'vmess.example','port':443,
+            'users':[{'id':UUID,'alterId':0,'security':'auto'}]}]}},
+        {'protocol':'trojan','settings':{'servers':[{'address':'trojan.example','port':443,
+            'password':'synthetic-password'}]}},
+        {'protocol':'shadowsocks','settings':{'servers':[{'address':'ss.example','port':8388,
+            'method':'aes-128-gcm','password':'synthetic-password'}]}},
+    ]
+    originals=copy.deepcopy(profiles)
+
+    for profile in profiles:
+        agent._normalize_latest_outbounds(profile)
+        assert 'vnext' not in profile['settings']
+        assert 'servers' not in profile['settings']
+        assert profile['settings']['address'].endswith('.example')
+        assert profile['settings']['port'] in (443,8388)
+    assert profiles[0]['settings']['id']==UUID
+    assert profiles[0]['settings']['flow']=='xtls-rprx-vision'
+    assert profiles[1]['settings']['security']=='auto'
+    assert profiles[2]['settings']['password']=='synthetic-password'
+    assert profiles[3]['settings']['method']=='aes-128-gcm'
+    assert originals[0]['settings']['vnext'][0]['users'][0]['id']==UUID
+
+
+def test_latest_core_rejects_lossy_multi_endpoint_outbound_conversion():
+    profile={'protocol':'vless','settings':{'vnext':[
+        {'address':'one.example','port':443,'users':[{'id':UUID,'encryption':'none'}]},
+        {'address':'two.example','port':443,'users':[{'id':UUID,'encryption':'none'}]}]}}
+    with pytest.raises(ValueError,match='XRAY_CONFIG_UNSUPPORTED'):
+        agent._normalize_latest_outbounds(profile)
+
+
 @pytest.mark.parametrize('exitcode,http_code', [(0,'403'),(0,'500'),(28,'000'),(6,'000'),(60,'000'),(97,'000')])
 def test_target_failures_do_not_claim_config_is_broken(tmp_path,monkeypatch,exitcode,http_code):
     (tmp_path/'xray').touch();(tmp_path/'geoip.dat').touch()
@@ -103,7 +138,7 @@ def test_unknown_installed_runtime_is_not_reported_as_expected_version(tmp_path,
     monkeypatch.setattr(agent,'WORK_DIR',str(tmp_path))
     versions=agent.runtime_versions()
     assert versions['xray_version'] is None
-    assert versions['xray_expected_version']=='v26.10.31'
+    assert versions['xray_expected_version']=='v26.12.31'
 
 
 @pytest.mark.parametrize('status',['200','204','301','302'])
@@ -144,7 +179,7 @@ def test_offline_transfer_includes_both_verified_archives(monkeypatch):
     def run(command,timeout):commands.append(command);return True,'ok'
     result=bridge.install_xray_via_main(run,'192.0.2.1',22,'test','',lock)
     assert result[0]=='/var/lib/sonar-agent/.sonar-runtime.zip'
-    assert calls==[('v26.10.31','runtime.zip'),('v26.6.27','compat-runtime.zip')]
+    assert calls==[('v26.12.31','runtime.zip'),('v26.6.27','compat-runtime.zip')]
     assert '.sonar-compat-runtime.zip' in commands[0]
 
 

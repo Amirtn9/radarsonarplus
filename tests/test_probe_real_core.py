@@ -135,10 +135,13 @@ def test_real_trojan_password_shadowsocks_and_reality_vision(tmp_path,monkeypatc
                  .add_extension(x509.BasicConstraints(ca=True,path_length=None),True).sign(key,hashes.SHA256()))
     cert_path=tmp_path/'cert.pem';cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
     key_path=tmp_path/'key.pem';key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
-    decoy=ThreadingHTTPServer(('127.0.0.1',0),Health)
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.minimum_version=ssl.TLSVersion.TLSv1_3
     context.set_alpn_protocols(['h2','http/1.1']);context.load_cert_chain(cert_path,key_path)
-    decoy.socket=context.wrap_socket(decoy.socket,server_side=True)
+    class TLSHealthServer(ThreadingHTTPServer):
+        def get_request(self):
+            connection,address=super().get_request()
+            return context.wrap_socket(connection,server_side=True),address
+    decoy=TLSHealthServer(('127.0.0.1',0),Health)
     decoy_thread=threading.Thread(target=decoy.serve_forever,daemon=True);decoy_thread.start()
     with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     stream={'network':'tcp','security':'tls','tlsSettings':{'certificates':[{'certificateFile':str(cert_path),'keyFile':str(key_path)}]}}

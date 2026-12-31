@@ -85,11 +85,11 @@ def test_probe_uses_median_and_counts_failures(tmp_path,monkeypatch,samples,expe
 
 def test_runtime_version_reads_binary_not_stale_install_record(tmp_path,monkeypatch):
     (tmp_path/'runtime-installed.json').write_text(json.dumps({'version':'v0.0.1'}))
-    (tmp_path/'xray').write_text('#!/bin/sh\nprintf "Xray 26.10.31 (fixture)\\n"\n')
+    (tmp_path/'xray').write_text('#!/bin/sh\nprintf "Xray 26.12.31 (fixture)\\n"\n')
     (tmp_path/'xray').chmod(0o700)
     monkeypatch.setattr(agent,'WORK_DIR',str(tmp_path))
     result=agent.runtime_versions()
-    assert result['xray_version']=='v26.10.31'
+    assert result['xray_version']=='v26.12.31'
     assert result['xray_recorded_version']=='v0.0.1'
 
 
@@ -101,7 +101,7 @@ async def test_live_inventory_reports_match_and_unreachable_without_leaking_secr
         if ip=='192.0.2.2':raise OSError('private secret exception')
         return {'status':'Online','agent_version':PROJECT_VERSION,'agent_protocol':2,
                 'agent_build':bundle_fingerprint(Path(agent.__file__).parent),'agent_token':'secret',
-                'xray_version':'v26.10.31','xray_compat_version':'v0.0.1'}
+                'xray_version':'v26.12.31','xray_compat_version':'v0.0.1'}
     monkeypatch.setattr(ServerMonitor,'ws_send_command',send)
     report=await check_versions([{'id':i,'name':f'Agent{i}','ip':f'192.0.2.{i}','ws_port':8080} for i in (1,2)])
     assert [node['state'] for node in report['nodes']]==['current','unknown']

@@ -111,11 +111,10 @@ async def process_sub_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     msg = await update.message.reply_text("⏳ **در حال دریافت و آنالیز کانفیگ‌ها...**")
 
-    # دریافت اطلاعات سرور ایران
+    # Use the same approved Agent pool as single-config probes.
+    from monitor_fleet import select_monitor_in_cursor
     with db.get_connection() as (conn, cur):
-        # FIX: psycopg2 cursor.execute() returns None; use cursor.fetchone()
-        cur.execute("SELECT * FROM servers WHERE is_monitor_node=1 AND is_active=1 AND owner_id IN (%s,%s) ORDER BY (owner_id=%s) DESC,id LIMIT 1", (uid,SUPER_ADMIN_ID,uid))
-        monitor = cur.fetchone()
+        monitor = select_monitor_in_cursor(cur,uid,SUPER_ADMIN_ID)
 
     if not monitor:
         await msg.edit_text("❌ سرور مانیتورینگ فعال نیست.")

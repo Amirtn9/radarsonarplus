@@ -60,12 +60,12 @@ def test_full_user_rotation_persists_over_restart(monkeypatch):
     monkeypatch.setenv('SONAR_PROBE_OWNER_BATCH','10')
     owners=[]
     for _ in range(15):
-        monitors,batch=fn();owners.extend(batch)
-        assert len(monitors)==16
+        batch=fn();owners.extend(batch)
+        assert len(batch)==10
     assert owners==list(range(1,151))
     # Emulate Python process restart by reloading function without resetting DB.
     again=isolated('pro_jobs.py','_snapshot',{'store':SimpleNamespace(db=db),'os':__import__('os')})
-    assert again()[1]==list(range(1,11))
+    assert again()==list(range(1,11))
 
 
 def test_monitor_rotation_survives_restart():

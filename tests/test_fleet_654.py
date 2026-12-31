@@ -35,7 +35,10 @@ class ListingDB:
                 dict(fresh(2,owner=999,approved=None),name='Unapproved',ip='1.1.1.1',ws_port=50002,
                      location_type='ir',last_cpu=11,last_agent_status='ready',last_checked_at=None,
                      error_code=None),
-                dict(fresh(3,owner=999),name='Approved',ip='1.2.3.4',ws_port=50001,
+                dict(fresh(3,owner=999),admin_only=True,name='Admin platform Agent',ip='1.2.3.4',ws_port=50001,
+                     location_type='ir',last_cpu=11,last_agent_status='ready',last_checked_at=None,
+                     error_code=None),
+                dict(fresh(4,owner=8),admin_only=True,name='Private Agent',ip='1.2.3.5',ws_port=50003,
                      location_type='ir',last_cpu=11,last_agent_status='ready',last_checked_at=None,
                      error_code=None)]
 
@@ -43,7 +46,13 @@ def test_other_users_pending_offers_not_disclosed():
     mine=available(ListingDB(),999,7)
     assert {r['id'] for r in mine}=={1,3}
     admin=available(ListingDB(),999,999)
-    assert {r['id'] for r in admin}=={1,2,3}
+    assert {r['id'] for r in admin}=={1,2,3,4}
+
+
+def test_admin_only_platform_agent_is_shared_but_other_owner_private_agent_is_not():
+    rows=available(ListingDB(),999,7)
+    assert next(row for row in rows if row['id']==3)['admin_only'] is True
+    assert 4 not in {row['id'] for row in rows}
 
 @pytest.mark.parametrize('bad', ['1'*129, 'ą'*32, 'a b'*20,'../../../etc/shadow','',None])
 def test_session_accepts_only_urlsafe_tokens(bad):
