@@ -1310,3 +1310,38 @@ def test_fleet_consent_enrollment_health_and_revocation_real_sql(isolated_databa
     assert not probe_endpoint_allowed(db,901,902,'192.0.2.11',8080)
     assert {r['id'] for r in available_relay_nodes(db,901,user_id=902)}=={platform}
     assert {r['id'] for r in available_probe_nodes(db,901,902)}=={platform,own}
+    # Real SQL: when the only healthy permitted Agent is outside Iran,
+    # regular users can still add/test configurations using the same pool.
+    db.execute("UPDATE servers SET location_type='ext' WHERE id=%s",(platform,))
+    db.execute("UPDATE monitor_fleet_nodes SET last_probe_ok=FALSE WHERE server_id=%s",(own,))
+    assert select_monitor_row(db,902,901)['id']==platform
+    assert select_monitor_row(db,901,901)['id']==platform
+    lease=claim_test_node(db,902,901)
+    assert lease['id']==platform
+    assert finish_test_node(db,platform,True,lease['lease_id'])
+    # Admin sees all registered servers; viewing cannot grant private access.
+    from monitor_fleet import admin_fleet_inventory
+    db.execute("DELETE FROM monitor_fleet_nodes WHERE server_id=%s",(platform,))
+    inventory={r['id']:r for r in admin_fleet_inventory(db,901)}
+    assert inventory[platform]['activation_allowed'] is True
+    assert inventory[private]['activation_allowed'] is False
+    assert inventory[no_tls]['activation_allowed'] is False
+    assert approve(db,901,platform,True)==1
+    with pytest.raises(PermissionError):approve(db,901,private,True)
+
+
+def test_pending_single_registration_is_user_scoped_and_never_measured(isolated_database,monkeypatch):
+    from bot_logic_mod import tunnels
+    db,_=isolated_database
+    db.execute('INSERT INTO users(user_id) VALUES(901),(902)')
+    monkeypatch.setattr(tunnels,'db',db)
+    link='vless://00000000-0000-4000-8000-000000000001@192.0.2.10:443'
+    first=tunnels._register_pending_single(901,link)
+    second=tunnels._register_pending_single(902,link)
+    assert first and second and first['id']!=second['id']
+    assert tunnels._register_pending_single(901,link) is None
+    rows=db.execute('SELECT owner_id,last_status,last_ping,quality_score FROM tunnel_configs ORDER BY owner_id',fetch='all')
+    assert [dict(r) for r in rows]==[
+        {'owner_id':901,'last_status':'Pending','last_ping':None,'quality_score':0},
+        {'owner_id':902,'last_status':'Pending','last_ping':None,'quality_score':0}]
+    with pytest.raises(ValueError):tunnels._register_pending_single(901,'javascript:invalid')

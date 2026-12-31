@@ -6,7 +6,7 @@ import ipaddress
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
-from access_policy import valid_agent_port, valid_subscription_url
+from access_policy import valid_agent_port, valid_subscription_url, valid_single_config_link
 from server_onboarding import (public_destination, scan_direct_first, confirm_and_connect,
                                probe_saved_server, confirm_saved_server)
 from web_agent_jobs import queue as queue_install, list_for_server
@@ -82,9 +82,7 @@ def valid_label(value):
 
 def safe_config(link,kind):
     if kind=='sub_source':return valid_subscription_url(link)
-    if not link.startswith(('vless://','vmess://','trojan://','ss://')) or any(ord(c)<32 for c in link):
-        raise ValueError('Invalid supported config format')
-    return link
+    return valid_single_config_link(link)
 
 
 def make_router(store,actor,guarded,admin_id):

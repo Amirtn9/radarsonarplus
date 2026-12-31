@@ -36,7 +36,7 @@ class FakeCursor:
     def fetchone(self):
         if 'SELECT strategy FROM monitor_fleet_policy' in self.last:return {'strategy':'balanced'}
         if 'SELECT server_id FROM monitor_fleet_nodes' in self.last:return {'server_id':5}
-        if 'SELECT s.* FROM monitor_fleet_nodes' in self.last:return {'id':5,'ip':'203.0.113.5','ws_port':25000}
+        if 'SELECT s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type FROM monitor_fleet_nodes' in self.last:return {'id':5,'ip':'203.0.113.5','ws_port':25000}
         if 'DELETE FROM monitor_fleet_test_leases' in self.last:
             if self.deleted:return None
             self.deleted=True;return {'server_id':5}

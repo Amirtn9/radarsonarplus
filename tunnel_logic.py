@@ -250,7 +250,7 @@ class TunnelLogic:
         with self.db.get_connection() as (conn, cur):
             cur.execute(
                 """INSERT INTO tunnel_configs (owner_id, type, link, name, added_at, quality_score)
-                   VALUES (%s, 'sub_source', %s, %s, %s, 10) ON CONFLICT DO NOTHING""",
+                   VALUES (%s, 'sub_source', %s, %s, %s, 0) ON CONFLICT DO NOTHING""",
                 (uid, sub_link, sub_name, now),
             )
             cur.execute("SELECT id FROM tunnel_configs WHERE owner_id=%s AND link=%s AND type='sub_source'", (uid, sub_link))
@@ -463,13 +463,18 @@ class TunnelLogic:
 
     async def finalize_sub_adding(self, update: Update, context: ContextTypes.DEFAULT_TYPE, temp_sub_link):
         sub_name = update.message.text.strip()
-        uid = update.effective_user.id
+        uid = await run_sync(self.db.workspace_owner,update.effective_user.id)
+        from access_policy import valid_subscription_url
+        try:temp_sub_link=valid_subscription_url(temp_sub_link)
+        except ValueError as exc:
+            await update.message.reply_text(str(exc))
+            return ConversationHandler.END
 
         status_msg = await update.message.reply_text(
             "⏳ <b>در حال دریافت کانفیگ‌ها...</b>\n(لطفاً صبر کنید)", parse_mode='HTML'
         )
 
-        # Register the source first. Lack of an Iran Agent must never be
+        # Register the source first. Lack of an authorized Agent must never be
         # confused with lack of a subscription in subsequent screens.
         sub_id = await run_sync(self._register_sub_source, uid, temp_sub_link, sub_name)
         if not sub_id:

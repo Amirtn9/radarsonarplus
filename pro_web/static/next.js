@@ -196,12 +196,15 @@
     fleetData.forEach(node=>{
       const card=safeNode('article',null,'fleet-node');
       const title=safeNode('div',null,'fleet-node-title');
-      const input=document.createElement('input');input.type='checkbox';input.className='fleet-check';input.value=String(node.id);input.checked=!!node.enabled;input.hidden=!fleetAdmin;input.setAttribute('aria-label',`انتخاب Agent ${node.name||node.id}`);title.append(input);
+      const input=document.createElement('input');input.type='checkbox';input.className='fleet-check';input.value=String(node.id);input.checked=!!node.enabled&&!!node.activation_allowed;input.disabled=!node.activation_allowed;input.hidden=!fleetAdmin;input.setAttribute('aria-label',`انتخاب Agent ${node.name||node.id}`);title.append(input);
       const region=node.location_type==='ir'?'ایران':node.location_type==='ext'?'خارج':'نامشخص';
       title.append(safeNode('strong',`${region} · ${node.name}`));
       card.append(title);
+      if(fleetAdmin&&!node.activation_allowed){
+        card.append(safeNode('small',!node.owned_by_admin&&!node.owner_opted_in?'سرور خصوصی؛ اشتراک مجاز نشده است.':'Agent نیازمند ثبت TLS و توکن معتبر است.','muted'));
+      }
       window.SonarAgentCards.attach(card,node);
-      if(fleetAdmin){const disable=safeNode('button','⛔ غیرفعال‌سازی','fleet-disable');disable.onclick=async()=>{if(!await window.SonarUI.confirm('این Agent از استخر خارج شود؟'))return;try{await jsonPost('/api/fleet/approve',{server_ids:[node.id],enabled:false});await loadFleet();}catch(e){toast(e.message);}};card.append(disable);}
+      if(fleetAdmin&&node.enabled){const disable=safeNode('button','⛔ غیرفعال‌سازی','fleet-disable');disable.onclick=async()=>{if(!await window.SonarUI.confirm('این Agent از استخر خارج شود؟'))return;try{await jsonPost('/api/fleet/approve',{server_ids:[node.id],enabled:false});await loadFleet();}catch(e){toast(e.message);}};card.append(disable);}
       fleetList.append(card);
       if(state.targetAgent===Number(node.id)){card.classList.add('search-target');card.tabIndex=-1;card.focus({preventScroll:true});card.scrollIntoView({block:'center'});}
     });
@@ -242,7 +245,7 @@
  el('fleet-refresh')?.addEventListener('click',loadFleet);
  el('fleet-save')?.addEventListener('click',async()=>{try{await jsonPost('/api/fleet/policy',{strategy:el('fleet-strategy').value});toast('سیاست انتخاب ذخیره شد');await loadFleet();}catch(e){toast(e.message);}});
  el('fleet-approve')?.addEventListener('click',async()=>{
-   const ids=Array.from(fleetList.querySelectorAll('.fleet-check:checked')).map(x=>Number(x.value));
+   const ids=Array.from(fleetList.querySelectorAll('.fleet-check:checked:not(:disabled)')).map(x=>Number(x.value));
    if(!ids.length){toast('ابتدا یک یا چند Agent را تیک بزنید.');return;}
    if(!await window.SonarUI.confirm(`تأیید و فعال‌سازی ${ids.length} Agent انتخاب‌شده؟`))return;
    try{await jsonPost('/api/fleet/approve',{server_ids:ids,enabled:true});toast('انتخاب ثبت شد');await loadFleet();}catch(e){toast(e.message);}

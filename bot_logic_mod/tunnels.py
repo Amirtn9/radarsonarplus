@@ -7,7 +7,7 @@ from bot_logic_mod.base import *  # noqa
 from datetime import timezone
 from runtime import spawn_background
 from monitor_fleet import select_monitor_in_cursor, probe_node_display
-from access_policy import valid_subscription_url, monitoring_setting
+from access_policy import valid_subscription_url, valid_single_config_link, monitoring_setting
 
 def persist_config_results(uid, configs, results):
     """All legacy test buttons feed the same history/alert pipeline.
@@ -348,7 +348,7 @@ async def update_all_configs_status(update: Update, context: ContextTypes.DEFAUL
         await query.message.reply_text('✅ اطلاعات اشتراک‌ها ذخیره است، ولی هنوز کانفیگی برای تست استخراج نشده است.')
         return
     if not monitor:
-        await query.message.reply_text('✅ کانفیگ‌ها ذخیره‌اند؛ ولی Agent ایران آماده‌ای برای تست وجود ندارد.')
+        await query.message.reply_text('✅ کانفیگ‌ها ذخیره‌اند؛ ولی Agent مجاز و آماده‌ای برای تست وجود ندارد.')
         return
 
     # اجرا در پس‌زمینه بدون معطل کردن کاربر
@@ -378,10 +378,34 @@ async def background_update_all(context, uid, configs, monitor):
     try:
         await context.bot.send_message(chat_id=uid, text="✅ **وضعیت تمام کانفیگ‌ها بروزرسانی شد.**")
     except Exception: pass
+def _register_pending_single(uid, link):
+    """Register a structurally valid link without pretending it was measured."""
+    link=valid_single_config_link(link)
+    return db.execute("""INSERT INTO tunnel_configs
+        (owner_id,type,link,name,added_at,quality_score,last_status,last_ping)
+        VALUES(%s,'single',%s,%s,%s,0,'Pending',NULL)
+        ON CONFLICT DO NOTHING RETURNING id""",
+        (uid,link,f'Config_{int(time.time())}',datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')),
+        fetch='one')
+
+
+async def _save_pending_single(uid, link, status_msg):
+    row=await run_sync(_register_pending_single,uid,link)
+    if row:
+        await status_msg.edit_text('✅ کانفیگ ثبت شد؛ در انتظار تست اتصال است. در حال حاضر Agent مجاز و آماده در دسترس نیست.')
+    else:
+        await status_msg.edit_text('ℹ️ این کانفیگ قبلاً ثبت شده است؛ وضعیت قبلی حفظ شد.')
+    await status_msg.reply_text('📋 مشاهده کانفیگ‌ها:',reply_markup=keyboard.back_btn('tunnel_list_menu','⬅️ فهرست کانفیگ‌ها'))
+
+
 async def handle_single_config_auto(update: Update, context: ContextTypes.DEFAULT_TYPE, link: str):
     """پردازش خودکار کانفیگ تکی بدون پرسش اضافی"""
     uid = shared_uid(update)
-    
+    try:link=valid_single_config_link(link)
+    except ValueError as exc:
+        await update.message.reply_text(str(exc))
+        return GET_CONFIG_LINKS
+
     # پیام اولیه
     status_msg = await update.message.reply_text(
         "⏳ **در حال بررسی و تست کانفیگ...**\n"
@@ -398,7 +422,7 @@ async def handle_single_config_auto(update: Update, context: ContextTypes.DEFAUL
                 monitor = select_monitor_in_cursor(cur,uid,SUPER_ADMIN_ID)
             
             if not monitor:
-                await status_msg.edit_text("❌ سرور مانیتورینگ (Iran Node) فعال نیست.")
+                await _save_pending_single(uid,link,status_msg)
                 return
 
             # آپدیت پیام
@@ -408,7 +432,10 @@ async def handle_single_config_auto(update: Update, context: ContextTypes.DEFAUL
             
             # 3. تحلیل خروجی
             data = extract_safe_json(output)
-            
+            if not ok and isinstance(data,dict) and data.get('error_code')=='MONITOR_NODE_UNAVAILABLE':
+                await _save_pending_single(uid,link,status_msg)
+                return
+
             if ok and data and (data.get('status') == 'OK' or 'protocol' in data):
                 now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
                 final_name = data.get('extracted_name', f"Config_{int(time.time())}").replace('+', ' ').strip()
@@ -508,6 +535,10 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
 
     # --- حالت ۲: کانفیگ تکی (تسک پس‌زمینه) ---
     elif choice == 'type_single':
+        try:link=valid_single_config_link(link)
+        except ValueError as exc:
+            await query.message.reply_text(str(exc))
+            return GET_CONFIG_LINKS
         # پیام اولیه (بدون انتظار طولانی برای کاربر)
         status_msg = await query.message.reply_text(
             "⏳ **در حال ارسال به صف پردازش...**\n"
@@ -525,7 +556,7 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
                     monitor = select_monitor_in_cursor(cur,uid,SUPER_ADMIN_ID)
                 
                 if not monitor:
-                    await status_msg.edit_text("❌ سرور مانیتورینگ فعال نیست.")
+                    await _save_pending_single(uid,link,status_msg)
                     return
 
                 # آپدیت پیام وضعیت
@@ -536,7 +567,10 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
                 
                 # 3. تحلیل خروجی
                 data = extract_safe_json(output)
-                
+                if not ok and isinstance(data,dict) and data.get('error_code')=='MONITOR_NODE_UNAVAILABLE':
+                    await _save_pending_single(uid,link,status_msg)
+                    return
+
                 if ok and data:
                     now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
                     
@@ -627,7 +661,7 @@ async def test_single_config(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     if not monitor_node:
-        await safe_edit_message(update, "❌ سرور ایران (مانیتورینگ) فعال نیست!", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data='tunnel_list_menu')]]))
+        await safe_edit_message(update, "⚠️ Agent مجاز و آماده برای پایش پیدا نشد.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data='tunnel_list_menu')]]))
         return
 
     # 3. نمایش پیام وضعیت (اگر پیام قبلی نتیجه تست نباشد)
@@ -1097,7 +1131,7 @@ async def mass_update_test_start(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         if not monitor:
-            await query.message.reply_text("❌ سرور مانیتورینگ (Iran Node) فعال نیست.")
+            await query.message.reply_text("⚠️ Agent مجاز و آماده برای پایش پیدا نشد؛ وضعیت قبلی کانفیگ‌ها حفظ شد.")
             return
         
         status_msg = await query.message.reply_text(
@@ -1218,7 +1252,7 @@ async def refresh_conf_dash_action(update: Update, context: ContextTypes.DEFAULT
         monitor = select_monitor_in_cursor(cur,uid,SUPER_ADMIN_ID)
 
     if not monitor:
-        await status_msg.edit_text("❌ سرور مانیتورینگ فعال نیست.")
+        await status_msg.edit_text("⚠️ Agent مجاز و آماده برای پایش پیدا نشد.")
         return
 
     # --- تابع Wrapper برای اجرای در پس‌زمینه ---

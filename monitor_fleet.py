@@ -113,6 +113,29 @@ def available_workspace_nodes(db, admin_id, user_id=None):
                         (owner,int(admin_id),int(admin_id)),fetch='all')
     return [dict(r) for r in (rows or []) if uid==int(admin_id) or r['owner_id']==owner or _is_authorized(r,admin_id)]
 
+def admin_fleet_inventory(db, admin_id):
+    """Admin management inventory, including unapproved enrolled nodes.
+
+    This is not a selection or access grant; activation still checks TLS,
+    ownership or an existing explicit owner offer in the approval transaction.
+    """
+    if not admin_id:return []
+    rows=db.execute("""SELECT """+_POOL_COLUMNS+""",
+        (s.owner_id=%s) AS owned_by_admin,
+        COALESCE(f.offered_by=s.owner_id AND f.admin_only=FALSE,FALSE) AS owner_opted_in
+        FROM servers s LEFT JOIN monitor_fleet_nodes f ON f.server_id=s.id
+        LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
+        WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
+        ORDER BY COALESCE(f.route_priority,100),s.id""",(int(admin_id),),fetch='all')
+    items=[]
+    for row in rows or []:
+        item=dict(row)
+        item['activation_allowed']=bool((item['owned_by_admin'] or item['owner_opted_in'])
+            and item.get('tls_enrolled') and item.get('token_configured'))
+        items.append(item)
+    return items
+
+
 def available(db, admin_id, user_id=None):
     """Iran-only inventory; callers selecting a probe must use runnable selectors."""
     return [r for r in available_workspace_nodes(db,admin_id,user_id) if r.get('location_type')=='ir']
@@ -177,8 +200,7 @@ def relay_candidates(db, admin_id):
 def available_relay_nodes(db, admin_id, *, user_id=None, exclude_ip=None):
     """All regions, but only explicitly approved, healthy, TLS-enrolled relay Agents.
 
-    This pool is separate from the Iran-only monitor/test pool so the existing
-    monitoring policy does not silently expand across regions. No credentials or
+    Relay uses additional readiness and cooldown checks beyond the probe pool. No credentials or
     certificate contents are returned to callers.
     """
     if not admin_id:
@@ -387,12 +409,16 @@ def _select_in_cursor(cur,uid,admin_id,*,lock=False):
     strategy_row=cur.fetchone()
     strategy=(strategy_row or {}).get('strategy','balanced')
     if strategy not in POLICIES:strategy='balanced'
-    cur.execute('SELECT '+_POOL_COLUMNS+_POOL_FROM+" AND s.location_type='ir' AND "+_PROBE_CONDITION+
+    cur.execute('SELECT '+_POOL_COLUMNS+_POOL_FROM+' AND '+_PROBE_CONDITION+
                 _RUNNABLE_CONDITION,(int(admin_id),owner,int(admin_id)))
-    candidate=choose([r for r in cur.fetchall() if _is_runnable(r,admin_id,strategy,owner)],strategy,int(uid))
+    eligible=[r for r in cur.fetchall() if _is_runnable(r,admin_id,strategy,owner)]
+    # Preserve the Iran vantage point when a healthy approved node exists,
+    # but do not deny registration simply because only foreign Agents are ready.
+    iran=[r for r in eligible if r.get('location_type')=='ir']
+    candidate=choose(iran or eligible,strategy,int(uid))
     if not candidate:return None
     # Recheck the selected row, consent and enrollment before returning it.
-    cur.execute('SELECT s.*'+_POOL_FROM+" AND s.location_type='ir' AND "+_PROBE_CONDITION+
+    cur.execute('SELECT s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type'+_POOL_FROM+' AND '+_PROBE_CONDITION+
                  _RUNNABLE_CONDITION+' AND s.id=%s'+(' FOR UPDATE OF f' if lock else ''),
                 (int(admin_id),owner,int(admin_id),int(candidate['id'])))
     return cur.fetchone()

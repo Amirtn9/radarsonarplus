@@ -331,7 +331,8 @@ async def diagnose(update,context):
     srv=await invoke(store.db.execute,'SELECT id,name,ip,port FROM servers WHERE owner_id=%s AND id=%s',(owner,int(args[0])),fetch='one')
     if not srv:await display(update,'سرور پیدا نشد.');return
     now=time.monotonic()
-    if now-_LAST_ACTION.get(('diagnose',actor),0)<30:await display(update,'⏳ حداکثر هر ۳۰ ثانیه یک تست اتصال مجاز است.');return
+    last=_LAST_ACTION.get(('diagnose',actor))
+    if last is not None and now-last<30:await display(update,'⏳ حداکثر هر ۳۰ ثانیه یک تست اتصال مجاز است.');return
     _LAST_ACTION[('diagnose',actor)]=now
     results=[]
     try:
@@ -373,7 +374,8 @@ async def probe(update,context):
         if not cfg:raise ValueError('کانفیگ پیدا نشد.')
     except (PermissionError,ValueError) as exc:
         await display(update,'⛔ '+e(exc));return
-    if now-_LAST_ACTION.get(('probe',uid),0)<60:
+    last=_LAST_ACTION.get(('probe',uid))
+    if last is not None and now-last<60:
         await display(update,'⏳ فاصله بین تست‌های دستی باید حداقل ۶۰ ثانیه باشد.');return
     _LAST_ACTION[('probe',uid)]=now
     from monitor_fleet import available_probe_nodes,probe_node_label

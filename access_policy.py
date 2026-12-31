@@ -57,6 +57,16 @@ def valid_subscription_url(value):
     return value
 
 
+def valid_single_config_link(value):
+    """Bounded structural validation only; connectivity remains untested."""
+    if not isinstance(value,str) or not 10<=len(value)<=65536 or any(ord(c)<32 for c in value):
+        raise ValueError('فرمت کانفیگ معتبر نیست.')
+    scheme,sep,body=value.partition('://')
+    if not sep or scheme not in ('vless','vmess','trojan','ss') or not body.strip():
+        raise ValueError('فرمت کانفیگ معتبر نیست.')
+    return value
+
+
 def monitoring_setting(kind, value):
     if kind == 'int':
         result = int(value)

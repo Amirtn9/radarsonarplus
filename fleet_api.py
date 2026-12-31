@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 
 from monitor_fleet import (offer, approve_many, policy, set_policy, record_probe, choose,
-                           queue_installs, valid_agent_stats, available_relay_nodes, available_workspace_nodes, available_probe_nodes)
+                           queue_installs, valid_agent_stats, available_relay_nodes, available_workspace_nodes, available_probe_nodes, admin_fleet_inventory)
 
 class PoolOffer(BaseModel):
     server_id:int=Field(gt=0)
@@ -218,7 +218,7 @@ def make_router(store,actor,guarded,admin_id):
     @r.get('/nodes')
     async def nodes(uid:int=Depends(actor)):
         def read():
-            rows=available_workspace_nodes(store.db,admin_id,uid)
+            rows=admin_fleet_inventory(store.db,admin_id) if int(uid)==int(admin_id) else available_workspace_nodes(store.db,admin_id,uid)
             owner=int(store.db.workspace_owner(uid))
             for row in rows:
                 # Do not leak another tenant's IP even if offered without approval.
@@ -230,8 +230,11 @@ def make_router(store,actor,guarded,admin_id):
                  'tls_enrolled':bool(x.get('tls_enrolled')),'token_configured':bool(x.get('token_configured')),
                  'latency_ms':_metric(x['latency_ms'],60000),'cpu':_metric(x['cpu_pct'],100),
                  'last_probe_ok':x['last_probe_ok'],'last_probe_at':str(x['last_probe_at']) if x['last_probe_at'] else None,
-                 'enabled':x['enabled'],'approved':x['approved_by'] is not None,'relay_ready':x.get('relay_ready',False),
-                 'route_priority':x.get('route_priority',100),'error_code':x['error_code']} for x in rows]
+                 'enabled':bool(x['enabled']),'approved':x['approved_by'] is not None,'relay_ready':bool(x.get('relay_ready')),
+                 'owned_by_admin':bool(x.get('owned_by_admin')) if int(uid)==int(admin_id) else False,
+                 'owner_opted_in':bool(x.get('owner_opted_in')) if int(uid)==int(admin_id) else False,
+                 'activation_allowed':bool(x.get('activation_allowed')) if int(uid)==int(admin_id) else False,
+                 'route_priority':x.get('route_priority') if x.get('route_priority') is not None else 100,'error_code':x['error_code']} for x in rows]
         return {'strategy':await guarded(policy,store.db), 'nodes':await guarded(read)}
 
     @r.post('/offer')

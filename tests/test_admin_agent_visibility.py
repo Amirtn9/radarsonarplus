@@ -88,7 +88,7 @@ class Cursor:
     def fetchone(self):
         if 'SELECT strategy FROM monitor_fleet_policy' in self.sql:
             return {'strategy': 'balanced'}
-        if 'SELECT s.* FROM monitor_fleet_nodes' in self.sql:
+        if 'SELECT s.id,s.name,s.ip,s.ws_port,s.owner_id,s.location_type FROM monitor_fleet_nodes' in self.sql:
             return {'id': 5, 'owner_id': 999, 'ip': '192.0.2.5', 'ws_port': 25000}
         return None
 
@@ -182,6 +182,8 @@ def test_manual_probe_discards_changed_revision(monkeypatch):
     monkeypatch.setattr(pro_handlers,'owned_context',lambda *a:7)
     monkeypatch.setattr(pro_handlers,'SUPER_ADMIN_ID',999)
     monkeypatch.setattr(pro_handlers,'_LAST_ACTION',{})
+    # Simulate the low monotonic clock that caused the CI failure.
+    monkeypatch.setattr(pro_handlers,'time',SimpleNamespace(monotonic=lambda:0.1))
     monkeypatch.setattr(monitor_fleet,'available_probe_nodes',lambda *a:[monitor])
     monkeypatch.setattr(tunnel_manager,'_test_via_ws',AsyncMock(return_value=(True,{'status':'OK','ping':20,'jitter':1})))
     display=AsyncMock();monkeypatch.setattr(pro_handlers,'display',display)
@@ -191,3 +193,70 @@ def test_manual_probe_discards_changed_revision(monkeypatch):
     monkeypatch.setattr(pro_jobs,'_record',record)
     asyncio.run(pro_handlers.probe(SimpleNamespace(effective_user=SimpleNamespace(id=7)),SimpleNamespace(args=['10'])))
     assert 'نتیجه قدیمی ذخیره نشد' in display.call_args.args[1]
+    asyncio.run(pro_handlers.probe(SimpleNamespace(effective_user=SimpleNamespace(id=7)),SimpleNamespace(args=['10'])))
+    assert '۶۰ ثانیه' in display.call_args.args[1]
+
+
+def test_regular_user_selects_foreign_platform_agent_when_iran_unavailable():
+    class ExternalCursor(Cursor):
+        def fetchall(self):
+            return [dict(healthy_node(5,999,admin_only=True),location_type='ext'),
+                    dict(healthy_node(6,999,admin_only=True),last_probe_ok=False)]
+    c=ExternalCursor()
+    assert monitor_fleet.select_monitor_in_cursor(c,7,999)['id']==5
+    assert all("s.location_type='ir'" not in query for query,_args in c.queries)
+    assert c.queries[-1][1]==(999,7,999,5)
+
+
+def test_user_can_register_untested_single_without_any_agent(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from bot_logic_mod import tunnels
+
+    @contextmanager
+    def connection():
+        yield Mock(),Mock()
+    execute=Mock(return_value={'id':22})
+    monkeypatch.setattr(tunnels,'db',SimpleNamespace(get_connection=connection,execute=execute))
+    monkeypatch.setattr(tunnels,'shared_uid',lambda update:7)
+    monkeypatch.setattr(tunnels,'select_monitor_in_cursor',lambda *args:None)
+    monkeypatch.setattr(tunnels,'spawn_background',lambda context,coro:asyncio.create_task(coro))
+    monkeypatch.setattr(tunnels,'USER_ACTIVE_TASKS',{})
+    request=AsyncMock()
+    monkeypatch.setattr(tunnels.ServerMonitor,'agent_request',request)
+    status=SimpleNamespace(edit_text=AsyncMock(),reply_text=AsyncMock())
+    update=SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock(return_value=status)))
+    link='vless://00000000-0000-4000-8000-000000000001@192.0.2.10:443'
+    async def run():
+        await tunnels.handle_single_config_auto(update,SimpleNamespace(),link)
+        await tunnels.USER_ACTIVE_TASKS[7]
+    asyncio.run(run())
+    request.assert_not_awaited()
+    sql,params=execute.call_args.args
+    assert "'Pending',NULL" in sql and params[:2]==(7,link)
+    assert 'در انتظار تست' in status.edit_text.call_args.args[0]
+
+
+def test_admin_inventory_shows_private_but_does_not_authorize_private_server():
+    rows=[
+        dict(healthy_node(1,999),owned_by_admin=True,owner_opted_in=False,enabled=None),
+        dict(healthy_node(2,8),owned_by_admin=False,owner_opted_in=True),
+        dict(healthy_node(3,8),owned_by_admin=False,owner_opted_in=False,enabled=None),
+        dict(healthy_node(4,999),owned_by_admin=True,owner_opted_in=False,tls_enrolled=False),
+    ]
+    listed=monitor_fleet.admin_fleet_inventory(WorkspaceDB(rows),999)
+    assert {r['id'] for r in listed}=={1,2,3,4}
+    assert {r['id'] for r in listed if r['activation_allowed']}=={1,2}
+
+
+def test_legacy_subscription_entry_uses_same_named_registration_flow(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from bot_logic_mod import configs
+    context=SimpleNamespace(user_data={})
+    update=SimpleNamespace(message=SimpleNamespace(text='https://example.test/fixture',reply_text=AsyncMock()))
+    result=asyncio.run(configs.process_sub_link(update,context))
+    assert result==configs.GET_SUB_NAME
+    assert context.user_data['temp_sub_link']=='https://example.test/fixture'
+    update.message.reply_text.assert_awaited_once()

@@ -100,98 +100,16 @@ async def process_json_config(update: Update, context: ContextTypes.DEFAULT_TYPE
         return ConversationHandler.END
 
 async def process_sub_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    link = update.message.text.strip()
-    uid = shared_uid(update)
-
+    """Use the same named source registration workflow for all subscription entrypoints."""
     try:
-        link = valid_subscription_url(link)
+        link=valid_subscription_url(update.message.text.strip())
     except ValueError as exc:
-        await update.message.reply_text('❌ ' + str(exc))
+        await update.message.reply_text('❌ '+str(exc))
         return GET_SUB_LINK
-
-    msg = await update.message.reply_text("⏳ **در حال دریافت و آنالیز کانفیگ‌ها...**")
-
-    # Use the same approved Agent pool as single-config probes.
-    from monitor_fleet import select_monitor_in_cursor
-    with db.get_connection() as (conn, cur):
-        monitor = select_monitor_in_cursor(cur,uid,SUPER_ADMIN_ID)
-
-    if not monitor:
-        await msg.edit_text("❌ سرور مانیتورینگ فعال نیست.")
-        return ConversationHandler.END
-
-    # افزایش تایم‌اوت به 30 ثانیه برای ساب‌های سنگین
-    ok, output = await ServerMonitor.agent_request(monitor,link,timeout=45,uid=uid)
-
-    try:
-        data = None
-        for line in output.split('\n'):
-            line = line.strip()
-            if not line: continue
-            try:
-                temp = json.loads(line)
-                if temp.get('type') == 'sub':
-                    data = temp
-                    break
-            except Exception:
-                pass
-        if not data:
-            data = extract_safe_json(output)
-
-        if not data:
-             raise Exception("Invalid Agent Output (No JSON found)")
-        
-        if data.get('type') == 'sub':
-            configs = data.get('configs', [])
-            if not isinstance(configs,list) or any(not isinstance(c,dict) or not isinstance(c.get('link'),str) or not c['link'].startswith(('vmess://','vless://','trojan://','ss://','{')) for c in configs):
-                await msg.edit_text('❌ پاسخ اشتراک معتبر نیست؛ چیزی ذخیره نشد.')
-                return ConversationHandler.END
-            count = len(configs)
-
-            if count == 0:
-                await msg.edit_text("❌ کانفیگی یافت نشد.")
-                return ConversationHandler.END
-            
-            # نام‌گذاری ساب
-            sub_name = f"Sub_{int(time.time())}"
-            if "remarks" in link:
-                 try: sub_name = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get('remarks', [sub_name])[0]
-                 except Exception: pass
-
-            await msg.edit_text(f"✅ **{count} کانفیگ شناسایی شد.**\n⬇️ در حال ثبت در دیتابیس...")
-            
-            now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-            
-            with db.get_connection() as (conn, cur):
-                for i, cfg in enumerate(configs):
-                    # دریافت نام و لینک از دیکشنری جدید
-                    real_name = cfg.get('name', 'Unknown')
-                    conf_link = cfg.get('link')
-                    
-                    # اگر نام نداشت، یک نام پیش‌فرض بساز
-                    if real_name == "Unknown" or not real_name:
-                        real_name = f"{sub_name}_{i + 1}"
-                    
-                    # تمیزکاری نام
-                    real_name = urllib.parse.unquote(real_name).replace('+', ' ').strip()
-
-                    cur.execute(
-                        "INSERT INTO tunnel_configs (owner_id, type, link, name, added_at, quality_score) VALUES (%s,'sub_item', %s,%s,%s,0)",
-                        (uid, conf_link, real_name, now)
-                    )
-                conn.commit()
-
-            await msg.edit_text(
-                f"✅ **عملیات موفق!**\n"
-                f"📂 نام مجموعه: `{sub_name}`\n"
-                f"🔢 تعداد ثبت شده: `{count}` کانفیگ"
-            )
-            await update.message.reply_text('📋 مدیریت اشتراک‌ها:',
-                reply_markup=keyboard.back_btn('list_mode_sub', '⬅️ فهرست اشتراک‌ها'))
-            return ConversationHandler.END
-
-    except Exception as e:
-        await msg.edit_text(f"❌ خطا در پردازش: {e}")
-        return ConversationHandler.END
+    context.user_data['temp_sub_link']=link
+    await update.message.reply_text(
+        '🔗 لینک اشتراک تأیید اولیه شد. لطفاً یک نام برای اشتراک وارد کنید:',
+        reply_markup=keyboard.get_cancel_markup())
+    return GET_SUB_NAME
 
 # ==============================================================================
