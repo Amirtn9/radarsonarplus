@@ -82,6 +82,31 @@ def make_router(store, actor, guarded):
             return data
         return await guarded(read)
 
+    def owned_ip(uid, server_id):
+        owner = store.workspace(uid)
+        row = store.db.execute('SELECT ip FROM servers WHERE id=%s AND owner_id=%s',
+                               (server_id,owner),fetch='one')
+        if not row:
+            raise HTTPException(status_code=404, detail='Server not found')
+        return row['ip']
+
+    @router.post('/servers/{server_id}/ip-reputation')
+    async def server_ip_reputation(server_id: int, uid: int = Depends(actor)):
+        from ip_reputation import lookup_ip, format_reputation
+        def read():
+            report = lookup_ip(owned_ip(uid, server_id))
+            return {**report, 'text':format_reputation(report)}
+        return await guarded(read)
+
+    @router.post('/servers/{server_id}/network-check')
+    async def server_network_check(server_id: int, uid: int = Depends(actor)):
+        from network_diagnostics import query_ping, format_ping
+        def read():
+            ok, report = query_ping(owned_ip(uid, server_id))
+            return {'status':'ok' if ok else 'unknown',
+                    'text':format_ping(report) if ok else report}
+        return await guarded(read)
+
     @router.get('/servers/{server_id}/history')
     async def server_history(server_id:int,uid:int=Depends(actor)):
         def read():

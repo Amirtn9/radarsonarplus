@@ -463,10 +463,10 @@ def test_scheduler_executor_retains_warnings_and_explicit_debug(monkeypatch, lev
 
 
 def test_datacenter_response_is_normalized(monkeypatch):
-    import requests
-    response = types.SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'status': 'success', 'country': 'Iran', 'countryCode': 'IR', 'isp': 'test', 'query': '8.8.8.8'})
-    monkeypatch.setattr(requests, 'get', lambda *a, **kw: response)
-    fn = isolated('server_stats.py', 'get_datacenter_info', {'requests': requests}, cls='StatsManager')
+    import ip_reputation
+    monkeypatch.setattr(ip_reputation,'lookup_ip',lambda ip,**kw:{
+        'status':'ok','ip':ip,'providers':[{'network':{'country_name':'Iran','country_code':'IR','provider':'test'}}]})
+    fn = isolated('server_stats.py', 'get_datacenter_info', {}, cls='StatsManager')
     ok, data = fn('8.8.8.8')
     assert ok
     assert (data['country_name'], data['country_code2'], data['ip_number'], data['ip']) == ('Iran', 'IR', '8.8.8.8', '8.8.8.8')

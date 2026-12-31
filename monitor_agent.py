@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from pro_scoring import score_config
 
-AGENT_VERSION = '6.9.11'
+AGENT_VERSION = '6.9.12'
 AGENT_PROTOCOL = 2
 from agent_inventory import bundle_fingerprint
 # Capture identity once: replacing files on disk must not make an old process

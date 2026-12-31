@@ -63,12 +63,16 @@ async def send_notification(context, owner, text, usage, *, parse_mode=None, db=
     if durable:
         from consumption import consume
         await run_sync(consume,db,owner,'notifications_daily',event_key)
+    from report_delivery import chunks
+    pages = list(chunks(text)) if parse_mode is None else [text[i:i+3800] for i in range(0,max(1,len(text)),3800)]
     for chat, topic in sorted(targets):
-        for start in range(0, max(1, len(text)), 3800):
-            kwargs = {'chat_id': chat, 'text': text[start:start + 3800], 'parse_mode': parse_mode}
+        start = 0
+        for page in pages:
+            kwargs = {'chat_id': chat, 'text': page, 'parse_mode': parse_mode}
             if topic:
                 kwargs['message_thread_id'] = topic
             chunk_key=event_key+':'+str(start)
+            start+=len(page)
             try:
                 if durable:
                     claim=await run_sync(_claim_delivery,db,owner,chunk_key,chat,topic)
@@ -83,7 +87,8 @@ async def send_notification(context, owner, text, usage, *, parse_mode=None, db=
                 log.warning('Notification failed owner=%s destination=%s type=%s', owner, chat, type(exc).__name__)
     if not delivered and (int(owner), 0) not in targets:
         try:
-            await send_limited(context.bot,chat_id=int(owner), text=str(text)[:3800])
+            for page in pages:
+                await send_limited(context.bot,chat_id=int(owner), text=page,parse_mode=parse_mode)
             delivered = True
             failed = False
         except Exception:

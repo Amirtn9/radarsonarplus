@@ -1,3 +1,11 @@
+# RadarSonarPlus 6.9.12 — IP reputation and accurate external diagnostics (2026-12-31)
+
+- ProxyCheck.io v3 IP risk lookup and optional IPQualityScore fraud score in Telegram, web and Mini App; real provider metadata, no invented risk scores.
+- Unified Check-Host ICMP parsing, pending/timeouts separated, provider node metadata, saved-server authorization; no coupling to SSH/Agent status.
+- HTTPS datacenter/network metadata; independent report failures and UTF-16-safe plain-text delivery.
+- Freshness-aware scheduled reporting, unknown status, complete private fallback delivery, per-owner error isolation.
+- Regenerate the guide dictionary after product button changes.
+
 # RadarSonarPlus 6.9.11 — Backup delivery and Agent enrollment reliability (2026-12-31)
 
 - Bound PostgreSQL dump time, avoid overlapping backup runs, retry transient Telegram errors/rate limits, reopen the same private dump on each attempt and clean up on failure or cancellation.

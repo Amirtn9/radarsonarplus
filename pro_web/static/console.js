@@ -27,6 +27,7 @@
     if(kind==='server'&&(active.kind!==kind||active.id!==Number(id))){
       drawChart([]);window.SonarTelemetry?.live(byId('detail-live'),null);window.SonarNext?.resetSensors?.();
     }
+    if(active.kind!==kind||active.id!==Number(id))window.SonarResetExternalReport?.();
     active.kind=kind;active.id=Number(id);active.sequence++;
     tabClick(kind==='server'?'server-detail':'config-detail');
   }
@@ -107,5 +108,5 @@
   byId('channels-refresh')?.addEventListener('click',loadChannels);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshVisible();});
   window.setInterval(refreshVisible,15000);
-  window.SonarConsole={setActive:(kind,id)=>{active.kind=kind;active.id=id;},openDetails,loadServer,loadConfig,loadChannels,loadRecent,currentServerId:()=>active.kind==='server'?active.id:null,currentConfigId:()=>active.kind==='config'?active.id:null};
+  window.SonarConsole={setActive:(kind,id)=>{if(active.kind!==kind||active.id!==id)window.SonarResetExternalReport?.();active.kind=kind;active.id=id;},openDetails,loadServer,loadConfig,loadChannels,loadRecent,currentServerId:()=>active.kind==='server'?active.id:null,currentConfigId:()=>active.kind==='config'?active.id:null};
 })();

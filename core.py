@@ -581,109 +581,13 @@ class ServerMonitor:
     # ---------------------------------------------------------
     @staticmethod
     def check_host_api(target):
-        try:
-            headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
-            url = f"https://check-host.net/check-ping?host={target}&max_nodes=50"
-            req = requests.get(url, headers=headers, timeout=10)
-            if req.status_code != 200:
-                return False, f"API Error: {req.status_code}"
-
-            request_id = req.json().get("request_id")
-            result_url = f"https://check-host.net/check-result/{request_id}"
-
-            poll_data = {}
-            for _ in range(8):
-                time.sleep(2.5)
-                res_req = requests.get(result_url, headers=headers, timeout=10)
-                poll_data = res_req.json()
-                if isinstance(poll_data, dict):
-                    completed = sum(1 for _, v in poll_data.items() if v)
-                    if completed >= 10:
-                        break
-
-            return True, poll_data
-        except Exception as e:
-            return False, str(e)
+        from network_diagnostics import query_ping
+        return query_ping(target)
 
     @staticmethod
     def format_check_host_results(data):
-        if not isinstance(data, dict):
-            return "❌ داده نامعتبر"
-
-        ir_city_map = {
-            "ir1": "Tehran (MCI)",
-            "ir-mci": "Tehran (MCI)",
-            "ir-mtn": "Tehran (Irancell)",
-            "ir-tci": "Tehran (Mokhaberat)",
-            "ir-teh": "Tehran (Afranet)",
-            "ir-thr": "Tehran (DC)",
-            "ir-afn": "Tehran (Afranet)",
-            "ir-hiw": "Tehran (HiWeb)",
-            "ir-mbn": "Tehran (MobinNet)",
-            "ir-rsp": "Tehran (Respina)",
-            "ir-ztn": "Tehran (Zitel)",
-            "ir-pt": "Tehran (Parstabar)",
-            "ir2": "Tabriz (Shatel)",
-            "ir-tbz": "Tabriz (Shatel)",
-            "ir3": "Karaj (Asiatech)",
-            "ir-krj": "Karaj (Asiatech)",
-            "ir4": "Shiraz (ParsOnline)",
-            "ir-shz": "Shiraz (ParsOnline)",
-            "ir5": "Mashhad (Ferdowsi)",
-            "ir-mhd": "Mashhad (HostIran)",
-            "ir6": "Isfahan (Mokhaberat)",
-            "ir-ifn": "Isfahan (Mokhaberat)",
-            "ir-ahw": "Ahvaz (Mokhaberat)",
-            "ir-qom": "Qom (Asiatech)",
-        }
-
-        rows = []
-        has_iran = False
-
-        for node, result in data.items():
-            if not result or not isinstance(result, list) or len(result) == 0 or not result[0]:
-                continue
-
-            try:
-                if node[:2].lower() != "ir":
-                    continue
-
-                has_iran = True
-                node_clean = node.split(".")[0].lower()
-
-                city_name = "Tehran"
-                for key, val in ir_city_map.items():
-                    if key in node_clean:
-                        city_name = val
-                        break
-
-                location_display = f"🇮🇷 {city_name}"
-                packets = result[0]
-                rtts = []
-
-                for p in packets:
-                    if p[0] == "OK":
-                        rtts.append(p[1] * 1000)
-
-                if rtts:
-                    ping_stat = f"{min(rtts):.0f}/{statistics.mean(rtts):.0f}/{max(rtts):.0f}"
-                else:
-                    ping_stat = "Timeout"
-
-                rows.append(f"`{location_display.ljust(15)}` | `{ping_stat}`")
-            except Exception:
-                continue
-
-        if not has_iran:
-            return "⚠️ هیچ سرور فعالی از ایران یافت نشد."
-
-        return (
-            "🌍 **Check-Host (Iran)**\n"
-            "`Location       | Latency (min/avg/max)`\n"
-            + "─" * 45
-            + "\n"
-            + "\n".join(rows)
-        )
+        from network_diagnostics import format_ping
+        return format_ping(data, iran_only=True)
 
     @staticmethod
     def format_iran_ping_stats(check_host_data):
@@ -691,18 +595,8 @@ class ServerMonitor:
 
     @staticmethod
     def format_full_global_results(data):
-        if not isinstance(data,dict): return '❌ دادهٔ پینگ جهانی معتبر نیست.'
-        lines=[]
-        for node,result in data.items():
-            samples=[]
-            try:
-                for packet in result[0] if result else []:
-                    if packet and packet[0]=='OK': samples.append(float(packet[1])*1000)
-            except (TypeError,ValueError,IndexError):
-                pass
-            latency=f'{min(samples):.0f}/{statistics.mean(samples):.0f}/{max(samples):.0f} ms' if samples else 'Timeout'
-            lines.append(f'{node}: {latency}')
-        return ('🌍 پینگ جهانی (حداقل/میانگین/حداکثر)\n'+'\n'.join(lines))[:3600] if lines else 'داده‌ای دریافت نشد.'
+        from network_diagnostics import format_ping
+        return format_ping(data)
 
     @staticmethod
     def make_bar(percentage, length=10):

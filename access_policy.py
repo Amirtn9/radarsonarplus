@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 SERVER_ACTIONS = frozenset({
     'del', 'reboot', 'editexpiry', 'fullreport', 'chart', 'datacenter',
-    'checkhost', 'speedtest', 'installspeed', 'repoupdate', 'fullupdate',
+    'checkhost', 'ipreputation', 'speedtest', 'installspeed', 'repoupdate', 'fullupdate',
     'clearcache', 'cleandisk', 'dns', 'locked_terminal', 'installscript',
     'installagent', 'agentlog',
 })

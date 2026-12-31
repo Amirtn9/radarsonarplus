@@ -100,6 +100,25 @@
  id('web-show-server').addEventListener('click',loadGroups);
  id('web-show-config').addEventListener('click',loadGroups);
  function currentServer(){return Number(window.SonarConsole?.currentServerId?.()||0);}
+ const externalReport=id('web-external-report');
+ let externalSequence=0;
+ window.SonarResetExternalReport=()=>{externalSequence++;if(externalReport)externalReport.textContent='';};
+ for(const [button, endpoint, provider] of [
+   ['web-ip-reputation','ip-reputation','ProxyCheck.io / IPQualityScore (در صورت تنظیم)'],
+   ['web-network-check','network-check','Check-Host']]){
+   id(button)?.addEventListener('click',async e=>{
+     const sid=currentServer(),btn=e.currentTarget;
+     if(!sid||!await window.SonarUI.confirm('IP عمومی این سرور برای استعلام به '+provider+' ارسال شود؟')||currentServer()!==sid)return;
+     const seq=++externalSequence;
+     btn.disabled=true; externalReport.textContent='در حال استعلام…';
+     try{
+       const r=await jsonPost(`/api/console/servers/${sid}/${endpoint}`,{});
+       if(currentServer()===sid&&externalSequence===seq)externalReport.textContent=r.text||'نتیجه نامشخص است.';
+     }catch(err){
+       if(currentServer()===sid&&externalSequence===seq)externalReport.textContent='استعلام ناموفق: '+err.message;
+     }finally{btn.disabled=false;}
+   });
+ }
  const serverStatus=id('web-server-actions-status');
  const existingKeyForm=id('web-existing-ssh-confirm-form');
  const existingKeyInfo=id('web-existing-ssh-key-info');

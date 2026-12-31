@@ -70,16 +70,15 @@ class StatsManager:
 
     @staticmethod
     def get_datacenter_info(ip):
-        try:
-            response=requests.get(f'http://ip-api.com/json/{ip}',params={'fields':'status,message,country,countryCode,isp,query'},timeout=7)
-            response.raise_for_status()
-            value=response.json()
-            if value.get('status')!='success': return False,str(value.get('message') or 'Lookup failed')
-            return True,{'country_name':value.get('country','?'),'country_code2':value.get('countryCode','?'),
-                'isp':value.get('isp','?'),'ip_number':value.get('query',ip),'ip':value.get('query',ip),
-                'response_message':value['status']}
-        except (requests.RequestException,ValueError,TypeError) as exc:
-            return False,type(exc).__name__
+        from ip_reputation import lookup_ip
+        report = lookup_ip(ip, include_ipqs=False)
+        if report['status'] != 'ok':
+            return False, 'استعلام اطلاعات شبکه در دسترس نیست.'
+        network = report['providers'][0]['network']
+        return True, {'country_name':network.get('country_name') or 'نامشخص',
+                      'country_code2':network.get('country_code') or '—',
+                      'isp':network.get('provider') or network.get('organisation') or 'نامشخص',
+                      'ip_number':report['ip'],'ip':report['ip'],'response_message':'ProxyCheck.io'}
 
     @staticmethod
     def make_bar(percentage, length=10):

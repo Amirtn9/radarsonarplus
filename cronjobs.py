@@ -476,70 +476,78 @@ async def alert_admin(context, text):
         await context.bot.send_message(chat_id=SUPER_ADMIN_ID, text=text, parse_mode='Markdown')
     except Exception: pass
 
+async def _send_server_report(context, uid, values, now):
+    from report_delivery import fresh_status
+    try:
+        interval=int(values.get('report_interval','0'))
+    except (ValueError,TypeError):
+        return
+    if interval>1440 and interval%60==0:
+        interval//=60
+    previous=_datetime_setting(values,'last_server_report_at')
+    if previous.tzinfo is not None:
+        previous=previous.astimezone(get_tehran_datetime().tzinfo).replace(tzinfo=None)
+    if interval<=0 or (now-previous).total_seconds()<interval*60:
+        return
+    allowed,_=await run_sync(db.check_access,uid,SUPER_ADMIN_ID)
+    if not allowed:
+        return
+    rows=await run_sync(db.get_all_user_servers,uid)
+    active=[s for s in rows if s.get('is_active')]
+    if not active:
+        return
+    observed_at=dt.datetime.now(dt.timezone.utc)
+    states=[(row,fresh_status(row,observed_at)) for row in active]
+    online=[row for row,state in states if state=='Online']
+    offline=sum(state=='Offline' for _,state in states)
+    unknown=len(active)-len(online)-offline
+    lines=['📊 گزارش دوره‌ای زیرساخت',f'🗓 {get_jalali_str()}',
+           f'کل: {len(active)} | 🟢 متصل: {len(online)} | ❌ قطع: {offline} | ⚪ نامشخص: {unknown}',
+           'منبع: آخرین نمونه مانیتورینگ داخلی (حداکثر ۵ دقیقه)؛ پینگ و اعتبار IP مستقل و درخواستی هستند.','']
+    def pct(value):
+        try:
+            n=float(value)
+            return f'{n:.1f}%' if 0<=n<=100 else '—'
+        except (ValueError,TypeError):
+            return '—'
+    def load(row):
+        try:
+            cpu,ram=float(row.get('last_cpu')),float(row.get('last_ram'))
+            return (cpu+ram)/2 if 0<=cpu<=100 and 0<=ram<=100 else None
+        except (ValueError,TypeError):
+            return None
+    ranked=[(load(row),row) for row in online]
+    ranked=[(score,row) for score,row in ranked if score is not None]
+    if ranked:
+        score,row=min(ranked,key=lambda pair:pair[0])
+        lines.extend([f"🏆 کم‌مصرف‌ترین نمونه: {str(row.get('name') or '')[:80]} | CPU/RAM: {score:.1f}%",
+                      'معیار سرعت یا کیفیت IP نیست.',''])
+    for row,state in states:
+        icon,label={'Online':('🟢','متصل'),'Offline':('❌','قطع'),'Unknown':('⚪','نامشخص')}[state]
+        agent=str(row.get('last_agent_status') or '').strip().lower() if state!='Unknown' else 'unknown'
+        agent_label={'online':'فعال','offline':'غیرفعال'}.get(agent,'نامشخص')
+        cpu,ram=(pct(row.get('last_cpu')),pct(row.get('last_ram'))) if state=='Online' else ('—','—')
+        lines.extend([f"{icon} {str(row.get('name') or 'بدون نام')[:80]} · {label}",
+                      f'   CPU: {cpu} | RAM: {ram} | Agent: {agent_label}',''])
+    if await send_notification(context,uid,'\n'.join(lines),'report',parse_mode=None,db=db):
+        await run_sync(db.set_setting,uid,'last_server_report_at',now.isoformat())
+        logger.info('Periodic server report delivered')
+    else:
+        logger.warning('Periodic server report delivery incomplete; timestamp unchanged')
+
+
 async def server_report_job(context):
-    if 'server-report' in _ACTIVE_JOB_TYPES:return
+    if 'server-report' in _ACTIVE_JOB_TYPES:
+        return
     _ACTIVE_JOB_TYPES.add('server-report')
     try:
         settings=await _settings_snapshot()
         now=get_tehran_datetime().replace(tzinfo=None)
         for uid,values in settings.items():
-            try:interval=int(values.get('report_interval','0'))
-            except (ValueError,TypeError):continue
-            # Values above the UI's maximum are legacy seconds, never legal new minutes.
-            if interval>1440 and interval%60==0:interval//=60
-            if interval<=0 or (now-_datetime_setting(values,'last_server_report_at')).total_seconds()<interval*60:continue
-            allowed,_=await run_sync(db.check_access,uid,SUPER_ADMIN_ID)
-            if not allowed:continue
-            rows=await run_sync(db.get_all_user_servers,uid)
-            active=[s for s in rows if s.get('is_active')]
-            if not active:continue
-            # Report separates host reachability from Agent health. Unknown values
-            # remain unknown; never turn a failed/missing metric into a fake zero.
-            def pct(value):
-                try:
-                    number=float(value)
-                    return f'{number:.1f}%' if 0 <= number <= 100 else '—'
-                except (TypeError,ValueError):
-                    return '—'
-            def state(value):
-                return str(value or 'Unknown').strip().lower()
-            online_rows=[r for r in active if state(r.get('last_status'))=='online']
-            offline_rows=[r for r in active if state(r.get('last_status'))!='online']
-            text=('📊 <b>گزارش دوره‌ای زیرساخت</b>\n'
-                  f'🗓 {get_jalali_str()}\n'
-                  f'━━━━━━━━━━━━━━━━━━\n'
-                  f'🖥 کل سرورها: {len(active)}  |  🟢 متصل: {len(online_rows)}  |  ❌ قطع: {len(offline_rows)}\n\n')
-            # Ranking is based only on the latest persisted CPU/RAM sample.
-            def load(row):
-                try:
-                    cpu,ram=float(row.get('last_cpu')),float(row.get('last_ram'))
-                    if not (0 <= cpu <= 100 and 0 <= ram <= 100): return None
-                    return (cpu+ram)/2
-                except (TypeError,ValueError):
-                    return None
-            candidates=[(load(row),row) for row in online_rows]
-            candidates=[(score,row) for score,row in candidates if score is not None]
-            if candidates:
-                least=min(candidates,key=lambda x:x[0])
-                text+=(f'🏆 <b>کم‌مصرف‌ترین سرور ثبت‌شده</b>\n'
-                       f'{html.escape(str(least[1]["name"]))} · میانگین CPU/RAM: <b>{least[0]:.1f}%</b>\n'
-                       'ℹ️ رتبه‌بندی بر اساس آخرین نمونه ذخیره‌شده است؛ معیار سرعت زنده نیست.\n\n')
-            text+='<b>وضعیت سرورها</b>\n'
-            for row in active:
-                host_up=state(row.get('last_status'))=='online'
-                agent_up=state(row.get('last_agent_status'))=='online'
-                icon='🟢' if host_up else '❌'
-                host_label='متصل' if host_up else 'قطع'
-                agent_label='فعال' if agent_up else 'غیرفعال'
-                cpu,ram=pct(row.get('last_cpu')),pct(row.get('last_ram'))
-                text+=(f'{icon} <b>{html.escape(str(row.get("name") or "بدون نام")[:80])}</b> · {host_label}\n'
-                       f'   CPU: {cpu}  |  RAM: {ram}\n'
-                       f'   Agent: {"🟢" if agent_up else "❌"} {agent_label}\n')
-                if not host_up and row.get('last_error'):
-                    text+=f'   علت: {html.escape(str(row["last_error"])[:180])}\n'
-                text+='\n'
-            if await send_notification(context,uid,text,'report',parse_mode='HTML',db=db):
-                await run_sync(db.set_setting,uid,'last_server_report_at',now.isoformat())
+            try:
+                await _send_server_report(context,uid,values,now)
+            except Exception as exc:
+                logger.warning('Server report owner failed: %s',type(exc).__name__)
     except Exception as exc:
         logger.error('Server report job failed: %s',type(exc).__name__)
     finally:

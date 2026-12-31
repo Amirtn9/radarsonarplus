@@ -66,7 +66,7 @@ async def add_server_step_start(update: Update, context: ContextTypes.DEFAULT_TY
 
 async def add_server_linear_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_answer(update.callback_query, )
-    txt = "⚡️ **افزودن سریع سرورها**\n\nلطفاً مشخصات سرورها را به صورت **6 خطی** ارسال کنید.\nهر سرور باید دقیقاً در 6 خط زیر هم باشد:\n1. نام سرور\n2. آی‌پی\n3. پورت\n4. یوزرنیم\n5. پسورد\n6. موقعیت (ir برای ایران / ext برای خارج)\n\n⚠️ **نکته:** اگر چند سرور دارید، بلافاصله بعد از پسورد اولی، اطلاعات سرور دوم را شروع کنید.\n\n💡 **مثال:**\n`Server A`\n`192.168.1.1`\n`22`\n`root`\n`Pass123`\n`ir`\n`Server B`\n`45.33.22.11`\n`2244`\n`admin`\n`Secr3t`\n`ext`\n\n👇 اطلاعات را ارسال کنید:"
+    txt = "⚡️ **افزودن سریع سرورها**\n\nلطفاً مشخصات سرورها را به صورت **6 خطی** ارسال کنید.\nهر سرور باید دقیقاً در 6 خط زیر هم باشد:\n1. نام سرور\n2. آی‌پی\n3. پورت\n4. یوزرنیم\n5. پسورد\n6. موقعیت (ir برای ایران / ext برای خارج)\n\n⚠️ **نکته:** پس از خط موقعیت، سرور بعدی را شروع کنید. نمونه زیر ساختگی است؛ جای‌نگهدارنده‌ها را با اطلاعات خودتان جایگزین کنید.\n\n💡 **مثال:**\n`Server A`\n`192.0.2.10`\n`22`\n`<SSH_USER>`\n`<SSH_PASSWORD>`\n`ir`\n`Server B`\n`198.51.100.10`\n`2244`\n`<SSH_USER>`\n`<SSH_PASSWORD>`\n`ext`\n\n👇 اطلاعات را ارسال کنید:"
     await update.callback_query.message.reply_text(txt, reply_markup=keyboard.get_cancel_markup(), parse_mode='Markdown')
     return GET_LINEAR_DATA
 async def process_linear_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -120,7 +120,7 @@ async def process_linear_data(update: Update, context: ContextTypes.DEFAULT_TYPE
     return ConversationHandler.END
 async def get_srv_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['srv'] = {'name': update.message.text}
-    await update.message.reply_text("🌐 **مرحله ۲ از ۷ | آدرس سرور**\n\nIP یا دامنه سرور را وارد کنید. مثال: `1.2.3.4`", reply_markup=keyboard.get_cancel_markup(),
+    await update.message.reply_text("🌐 **مرحله ۲ از ۷ | آدرس سرور**\n\nIP یا دامنه سرور را وارد کنید. مثال مستندات: `203.0.113.10`", reply_markup=keyboard.get_cancel_markup(),
                                     parse_mode='Markdown')
     return GET_IP
 
@@ -638,6 +638,47 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
         return
 
+    if act in ('fullreport','datacenter','checkhost','ipreputation'):
+        from ip_reputation import lookup_ip, format_reputation
+        from report_delivery import chunks
+        await safe_answer(update.callback_query, 'در حال استعلام از API خارجی…')
+        message = update.callback_query.message
+        wait_msg = await message.reply_text('⏳ در حال استعلام؛ تنها آدرس عمومی سرور به سرویس خارجی ارسال می‌شود.')
+        loop = asyncio.get_running_loop()
+        try:
+            if act == 'fullreport':
+                # Independent providers: failure of one must not suppress the other.
+                task_dc = loop.run_in_executor(EXECUTOR, StatsManager.get_datacenter_info, srv['ip'])
+                task_ch = loop.run_in_executor(EXECUTOR, StatsManager.check_host_api, srv['ip'])
+                dc, ch = await asyncio.gather(task_dc, task_ch, return_exceptions=True)
+                dc_ok, dc_data = dc if isinstance(dc,tuple) else (False,'نامشخص')
+                ch_ok, ch_data = ch if isinstance(ch,tuple) else (False,'نامشخص')
+                infra = (f"شبکه: {dc_data['isp']} | کشور: {dc_data['country_name']} | منبع: ProxyCheck.io"
+                         if dc_ok else 'اطلاعات شبکه: نامشخص')
+                ping = StatsManager.format_full_global_results(ch_data) if ch_ok else f'Check-Host: {ch_data}'
+                report = f"📊 گزارش جامع سرور: {srv['name']}\n{get_jalali_str()}\n{infra}\n\n{ping}"
+            elif act == 'datacenter':
+                ok, data = await loop.run_in_executor(EXECUTOR, StatsManager.get_datacenter_info, srv['ip'])
+                report = (f"🏢 اطلاعات شبکه (ProxyCheck.io)\nIP: {data['ip']}\nکشور: {data['country_name']} ({data['country_code2']})\nارائه‌دهنده: {data['isp']}"
+                          if ok else f'اطلاعات شبکه: {data}')
+            elif act == 'checkhost':
+                # Never trust a legacy callback argument as the actual target.
+                ok, data = await loop.run_in_executor(EXECUTOR, StatsManager.check_host_api, srv['ip'])
+                report = StatsManager.format_check_host_results(data) if ok else f'Check-Host: {data}'
+            else:
+                report = format_reputation(await loop.run_in_executor(EXECUTOR, lookup_ip, srv['ip']))
+        except Exception as exc:
+            logger.warning('External server report failed: %s',type(exc).__name__)
+            report = 'استعلام ناموفق بود؛ نتیجه نامشخص است. دوباره تلاش کنید.'
+        pages = list(chunks(report))
+        try:
+            await wait_msg.edit_text(pages[0],parse_mode=None)
+        except Exception:
+            await message.reply_text(pages[0],parse_mode=None)
+        for page in pages[1:]:
+            await message.reply_text(page,parse_mode=None)
+        return
+
     if srv['password']:
         real_pass = sec.decrypt(srv['password'])
     else:
@@ -671,46 +712,6 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif act == 'editexpiry':
         await edit_expiry_start(update, context)
 
-    elif act == 'fullreport':
-        wait_msg = await update.callback_query.message.reply_text(
-            "⏳ **در حال آنالیز جامع وضعیت سرور...**\n\n"
-            "1️⃣ استعلام دیتاسنتر...\n"
-            "2️⃣ پینگ جهانی (۱۰ ثانیه زمان می‌برد)..."
-        )
-        # 👇 اصلاح شد: استفاده از StatsManager برای اطلاعات آماری
-        task_dc = loop.run_in_executor(EXECUTOR, StatsManager.get_datacenter_info, srv['ip'])
-        task_ch = loop.run_in_executor(EXECUTOR, StatsManager.check_host_api, srv['ip'])
-
-        (dc_ok, dc_data), (ch_ok, ch_data) = await asyncio.gather(task_dc, task_ch)
-
-        if dc_ok:
-            infra_txt = (
-                f"🏢 **زیرساخت (Infrastructure):**\n"
-                f"➖➖➖➖➖➖➖➖➖➖\n"
-                f"🏳️ **کشور:** {dc_data['country_name']} ({dc_data['country_code2']})\n"
-                f"🏢 **دیتاسنتر:** `{dc_data['isp']}`\n"
-                f"🔢 **آی‌پی:** `{dc_data['ip_number']}`\n"
-            )
-        else:
-            infra_txt = f"❌ خطا در دریافت اطلاعات دیتاسنتر: {dc_data}\n"
-
-        if ch_ok:
-            # 👇 اصلاح شد: استفاده از StatsManager
-            ping_txt = StatsManager.format_full_global_results(ch_data)
-        else:
-            ping_txt = f"❌ خطا در Check-Host API: {ch_data}"
-
-        final_report = (
-            f"📊 **گزارش جامع سرور: {srv['name']}**\n"
-            f"📅 {get_jalali_str()}\n\n"
-            f"{infra_txt}\n"
-            f"🌍 **وضعیت پینگ جهانی:**\n"
-            f"➖➖➖➖➖➖➖➖➖➖\n"
-            f"{ping_txt}"
-        )
-        await wait_msg.delete()
-        await update.callback_query.message.reply_text(final_report, parse_mode='Markdown')
-
     elif act == 'chart':
         await update.callback_query.message.reply_text("📊 **در حال ترسیم نمودار...**")
         stats = await loop.run_in_executor(EXECUTOR, db.get_server_stats, sid)
@@ -724,30 +725,6 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.callback_query.message.reply_photo(photo=photo, caption=f"📊 مصرف منابع: **{srv['name']}**")
         else:
             await update.callback_query.message.reply_text("❌ خطا در تولید تصویر نمودار.")
-
-    elif act == 'datacenter':
-        await update.callback_query.message.reply_text("🔍 **در حال استعلام...**")
-        # استعلام دیتاسنتر از API خارجی است و نیازی به SSH ندارد
-        ok, data = await loop.run_in_executor(EXECUTOR, StatsManager.get_datacenter_info, srv['ip'])
-        if ok:
-            txt = (
-                f"🏢 **مشخصات دیتاسنتر:**\n"
-                f"➖➖➖➖➖➖➖➖➖➖\n"
-                f"🖥 **آی‌پی:** `{data['ip']}`\n"
-                f"🌍 **کشور:** {data['country_name']} ({data['country_code2']})\n"
-                f"🏢 **کمپانی:** `{data['isp']}`\n"
-                f"✅ **وضعیت:** {data['response_message']}"
-            )
-            await update.callback_query.message.reply_text(txt, parse_mode='Markdown')
-        else:
-            await update.callback_query.message.reply_text(f"❌ خطا: `{data}`", parse_mode='Markdown')
-
-    elif act == 'checkhost':
-        await update.callback_query.message.reply_text("🌍 **در حال دریافت گزارش Check-Host...**")
-        # استعلام CheckHost از API خارجی است و نیازی به SSH ندارد
-        ok, data = await loop.run_in_executor(EXECUTOR, StatsManager.check_host_api, parts[3])
-        report = StatsManager.format_check_host_results(data) if ok else f"❌ خطا: {data}"
-        await update.callback_query.message.reply_text(report, parse_mode='Markdown')
 
     elif act == 'speedtest':
         await update.callback_query.message.reply_text(

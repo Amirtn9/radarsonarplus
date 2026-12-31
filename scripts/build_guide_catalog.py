@@ -16,6 +16,8 @@ def literal(node):
 
 
 def explanation(label, callback):
+    if callback.startswith('act_ipreputation_'):
+        return 'IP عمومی سرور را با ProxyCheck.io و در صورت تنظیم کلید با IPQualityScore بررسی می‌کند. امتیاز ریسک، VPN، Proxy، Tor و نوع شبکه نظر منبع است و اثبات کلاهبرداری نیست.'
     if callback.startswith('admin_emoji_'):
         return 'تنظیم بسته ایموجی سفارشی ربات برای مدیر اصلی؛ پس از بررسی پریمیوم بودن ادمین و آزمایش مجوز ربات در تلگرام، آیکون دکمه‌ها و ایموجی پیام‌ها تغییر می‌کنند. در صورت رد تلگرام، ایموجی عادی حفظ می‌شود.'
     if callback.startswith('bill_'):

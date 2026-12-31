@@ -1,41 +1,127 @@
-"""Bounded independent ICMP diagnosis via Check-Host.
-
-ICMP reachability does NOT establish TCP/22, SSH trust or Agent readiness.
-Never gate the Agent fallback on this third-party API: network filtering often
-blocks one vantage point but not another.
-"""
+"""Independent Check-Host ICMP diagnosis, separate from SSH/Agent health."""
 from __future__ import annotations
-import ipaddress
+import math
+import re
+import statistics
 import time
 import requests
+from ip_reputation import public_ip
+
+
+def _target(host):
+    value = str(host).strip()
+    ip = public_ip(value)
+    if ip:
+        return ip
+    # Accept a public-looking DNS name for the existing tunnel checker only;
+    # reject private literals, single-label names, paths, and query injection.
+    if len(value) > 253 or not re.fullmatch(r'(?=.+\.[A-Za-z]{2,63}$)[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+', value):
+        return None
+    if value.lower().endswith(('.local','.internal','.localhost','.test','.invalid','.example','.onion','.lan','.home','.arpa')):
+        return None
+    if any(len(part)>63 for part in value.split('.')):
+        return None
+    return value.lower()
+
+
+def _get(path, timeout, params=None):
+    response = requests.get('https://check-host.net/' + path, params=params,
+                            headers={'Accept':'application/json','User-Agent':'RadarSonarPlus'},
+                            timeout=timeout, allow_redirects=False)
+    if response.status_code != 200:
+        raise ValueError('http_error')
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError('invalid_response')
+    return data
+
+
+def _packets(value):
+    # Official v1 API: node => [[["OK", seconds, ip], ["TIMEOUT", seconds]]]
+    if isinstance(value, list):
+        if value and isinstance(value[0], str):
+            yield value
+        else:
+            for item in value:
+                yield from _packets(item)
+
+
+def node_result(node, metadata, value):
+    meta = metadata if isinstance(metadata, list) else []
+    def label(i):
+        return ' '.join(str(meta[i]).split())[:100] if i < len(meta) and isinstance(meta[i], str) else ''
+    samples, timeouts, other = [], 0, 0
+    for p in _packets(value):
+        if p[0] == 'OK' and len(p)>1 and isinstance(p[1], (int,float)) and not isinstance(p[1], bool) and math.isfinite(p[1]) and 0 <= p[1] <= 3600:
+            samples.append(p[1]*1000)
+        elif p[0] == 'TIMEOUT':
+            timeouts += 1
+        else:
+            other += 1
+    state = ('reachable' if samples else 'timeout' if timeouts and not other else
+             'pending' if value is None else 'unavailable')
+    return {'node':str(node)[:100],'country_code':label(0).upper(),'country':label(1),'city':label(2),
+            'state':state,'received':len(samples),'timeouts':timeouts,'other':other,
+            'min_ms':round(min(samples),1) if samples else None,
+            'avg_ms':round(statistics.mean(samples),1) if samples else None,
+            'max_ms':round(max(samples),1) if samples else None}
+
+
+def query_ping(host, *, max_nodes=30, budget=20, early_success=False):
+    target = _target(host)
+    if not target:
+        return False, 'آدرس عمومی معتبر نیست.'
+    deadline = time.monotonic()+budget
+    try:
+        raw = _get('check-ping', min(4,budget), {'host':target,'max_nodes':max_nodes})
+        rid, nodes = raw.get('request_id'), raw.get('nodes')
+        if not isinstance(rid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',rid) or not isinstance(nodes,dict) or not nodes:
+            return False, 'Check-Host درخواست معتبر برنگرداند.'
+        nodes = dict(list(nodes.items())[:max_nodes])
+        results = {}
+        attempts = 0
+        while time.monotonic()<deadline and attempts<12:
+            attempts += 1
+            try:
+                partial = _get('check-result/'+rid, max(.1,min(4,deadline-time.monotonic())))
+                results.update({k:v for k,v in partial.items() if k in nodes and v is not None})
+            except (requests.RequestException, ValueError, TypeError):
+                pass
+            reports = [node_result(n,m,results.get(n)) for n,m in nodes.items()]
+            if all(n['state']!='pending' for n in reports) or (early_success and any(n['state']=='reachable' for n in reports)):
+                break
+            if time.monotonic()<deadline:
+                time.sleep(min(1.5,max(0,deadline-time.monotonic())))
+        reports = [node_result(n,m,results.get(n)) for n,m in nodes.items()]
+        return True, {'source':'Check-Host','target':target,'nodes':reports,'complete':all(n['state']!='pending' for n in reports)}
+    except (requests.RequestException,ValueError,TypeError):
+        return False, 'Check-Host در دسترس نیست یا پاسخ نامعتبر داد.'
 
 
 def checkhost_ping(host):
-    try:
-        target=ipaddress.ip_address(str(host))
-        if not target.is_global:return 'unsupported_target'
-        headers={'Accept':'application/json','User-Agent':'RadarSonarPlus/6.9.2'}
-        response=requests.get('https://check-host.net/check-ping',
-                              params={'host':str(target),'max_nodes':5},
-                              headers=headers,timeout=4)
-        response.raise_for_status()
-        request_id=response.json().get('request_id')
-        if not isinstance(request_id,str) or not request_id or len(request_id)>160:
-            return 'unknown'
-        for attempt in range(2):
-            if attempt:time.sleep(1)
-            result=requests.get('https://check-host.net/check-result/'+request_id,
-                                headers=headers,timeout=4)
-            result.raise_for_status()
-            raw=result.json()
-            if not isinstance(raw,dict):continue
-            # Actual API replies can be null while pending or a list of
-            # attempts; only explicit 'OK' proves successful ICMP response.
-            for node_attempts in raw.values():
-                if isinstance(node_attempts,list):
-                    for attempt_item in node_attempts:
-                        if isinstance(attempt_item,list) and attempt_item and attempt_item[0]=='OK':
-                            return 'ping_reachable'
-        return 'unknown'
-    except (requests.RequestException,ValueError,TypeError,KeyError):
-        return 'unknown'
+    if not public_ip(host):
+        return 'unsupported_target'
+    ok, result = query_ping(host,max_nodes=5,budget=9,early_success=True)
+    return 'ping_reachable' if ok and any(n['state']=='reachable' for n in result['nodes']) else 'unknown'
+
+
+def format_ping(data, *, iran_only=False):
+    if not isinstance(data,dict) or not isinstance(data.get('nodes'),list):
+        return 'داده معتبر دریافت نشد.'
+    nodes = [n for n in data['nodes'] if not iran_only or n['country_code']=='IR']
+    lines = ['🌍 Check-Host | '+('ایران' if iran_only else 'جهانی')+' (ICMP)',
+             'حداقل/میانگین/حداکثر RTT برحسب ms؛ پینگ معیار SSH یا وضعیت Agent نیست.',
+             f"هدف: {data.get('target','نامشخص')}"]
+    if not nodes:
+        return '\n'.join(lines+['هیچ نقطه‌ای از ایران در پاسخ API ارائه نشد.' if iran_only else 'نقطه‌ای ارائه نشد.'])
+    for n in nodes:
+        state = n['state']
+        location = ', '.join(x for x in (n['country'],n['city']) if x) or n['node']
+        if state=='reachable':
+            status = f"{n['min_ms']:g}/{n['avg_ms']:g}/{n['max_ms']:g} ms | پاسخ {n['received']}، timeout {n['timeouts']}، دیگر {n['other']}"
+        else:
+            status = {'timeout':'عدم پاسخ ICMP','pending':'در انتظار پاسخ؛ نامشخص','unavailable':'آزمایش ناموفق/نامشخص'}[state]
+        lines.append(f'{location} ({n["node"]}): {status}')
+    if not data['complete']:
+        lines.append('⚠️ گزارش جزئی است؛ بعضی نقاط هنوز پاسخ نداده‌اند.')
+    return '\n'.join(lines)

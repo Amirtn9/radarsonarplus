@@ -1331,7 +1331,11 @@ async def perform_manual_ping(update: Update, context: ContextTypes.DEFAULT_TYPE
     if ok:
         # استفاده از فرمت‌دهی موجود در StatsManager
         res = StatsManager.format_check_host_results(data)
-        await msg.edit_text(res, parse_mode='Markdown', reply_markup=keyboard.back_btn('v6_return', '⬅️ بازگشت به ابزارها'))
+        from report_delivery import chunks
+        pages=list(chunks(res))
+        await msg.edit_text(pages[0], parse_mode=None, reply_markup=keyboard.back_btn('v6_return', '⬅️ بازگشت به ابزارها'))
+        for page in pages[1:]:
+            await update.message.reply_text(page,parse_mode=None)
     else:
         await msg.edit_text(f"❌ خطا در دریافت اطلاعات: {data}", reply_markup=keyboard.back_btn('v6_return', '⬅️ بازگشت به ابزارها'))
     return ConversationHandler.END
