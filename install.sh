@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sonar Radar Pro 6.9.16 | resilient GitHub deployment manager
+# Sonar Radar Pro 6.9.17 | resilient GitHub deployment manager
 # Supported: Ubuntu/Debian with systemd. Never execute remotely piped scripts as root.
 set -Eeuo pipefail
 umask 077
@@ -801,6 +801,11 @@ make_backup() {
   pg_restore --list "${file}.dump" >/dev/null || die 'Database dump validation failed.'
   verify_restore_rehearsal "${file}.dump"
   local -a checksum_files=("$(basename "${file}.dump")" "$(basename "${file}.secret.key")" "$(basename "${file}.config.json")")
+  if [[ -e "$STATE_DIR/ip_provider_keys.enc" || -L "$STATE_DIR/ip_provider_keys.enc" ]]; then
+    [[ -f "$STATE_DIR/ip_provider_keys.enc" && ! -L "$STATE_DIR/ip_provider_keys.enc" ]] || die 'Unsafe API credential vault; refusing incomplete backup.'
+    cp -p "$STATE_DIR/ip_provider_keys.enc" "${file}.ip_provider_keys.enc" || die 'Encrypted API credential vault backup failed.'
+    checksum_files+=("$(basename "${file}.ip_provider_keys.enc")")
+  fi
   [[ ! -f "${file}.env" ]] || checksum_files+=("$(basename "${file}.env")")
   (cd "$BACKUP_DIR" && sha256sum "${checksum_files[@]}" > "$(basename "${file}").sha256") || die 'Backup checksum manifest creation failed.'
 
@@ -1189,7 +1194,8 @@ SupplementaryGroups=systemd-journal
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$ENV_FILE
 # Background workers are started from FastAPI startup; keep one process until they are split into a dedicated worker service.
-ExecStart=$APP_DIR/venv/bin/python -m uvicorn pro_portal:app --host 127.0.0.1 --port $port --workers 1 --access-log
+ExecStart=$APP_DIR/venv/bin/python -m uvicorn pro_portal:app --host 127.0.0.1 --port $port --workers 1 --access-log --timeout-graceful-shutdown 30
+TimeoutStopSec=180
 StandardOutput=journal
 StandardError=journal
 LogNamespace=sonar
@@ -1770,7 +1776,7 @@ case "${1:-}" in
   --uninstall) uninstall_app;;
   --purge) purge_project;;
   --help|-h) cat <<'USAGE'
-Sonar Radar Pro 6.9.16 | Deployment Manager
+Sonar Radar Pro 6.9.17 | Deployment Manager
   sudo bash install.sh                 Interactive in-terminal deployment console
   sudo bash install.sh --check         Offline source and OS checks
   sudo bash install.sh --install       Fresh FULL installation: Bot + DB + Mini App

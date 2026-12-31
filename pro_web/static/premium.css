@@ -612,3 +612,14 @@ html[data-client="telegram"] .shell { min-height: var(--tg-viewport-height, 100d
 @media(max-width:520px){.intel-card,.intel-hero{padding:12px;border-radius:15px}.intel-report{gap:9px}.intel-signal{padding:8px}.intel-data{gap:5px 9px}}
 
 #web-external-report{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Write-only provider credential management: compact, responsive admin form. */
+.provider-key-list{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+.provider-key-card{min-width:0;padding:14px;border:1px solid var(--line,rgba(130,145,165,.22));border-radius:16px;display:grid;gap:10px}
+.provider-key-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.provider-key-head strong{margin-inline-end:auto;overflow-wrap:anywhere}
+.provider-key-head .muted{font-size:.84rem}
+.provider-key-form{display:flex;gap:8px;align-items:stretch}
+.provider-key-form input{flex:1;min-width:0;width:0}
+.provider-key-actions{display:flex;gap:8px;flex-wrap:wrap}
+.provider-key-actions button{font-size:.84rem}

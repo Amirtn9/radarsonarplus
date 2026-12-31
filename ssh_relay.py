@@ -248,14 +248,17 @@ def retryable_relay_error(exc, code=None):
     text=(str(code or '')+' '+type(exc).__name__+' '+str(exc)).upper()
     if any(marker in text for marker in ('HOST_KEY_UNKNOWN','HOST_KEY_CHANGED','HOST_FINGERPRINT_MISMATCH','BADHOSTKEYEXCEPTION')):
         return False
+    # An unenrolled relay is a relay-side authorization failure, not destination SSH auth.
+    if str(exc).strip().upper().startswith('RELAY_AGENT_NOT_ENROLLED'):
+        return True
+    if any(marker in text for marker in ('AUTHENTICATION FAILED','AUTH_FAILED','AUTHENTICATIONEXCEPTION',
+                                         'PERMISSION DENIED','BAD PASSWORD','INVALID USERNAME')):
+        return False
     # These errors originate before the SSH handshake reaches the destination.
     if any(marker in text for marker in ('RELAY_','WEBSOCKET','CONNECTIONCLOSED','CONNECTIONRESET',
                                          'CONNECTIONREFUSED','NETWORKISUNREACHABLE','NO ROUTE TO HOST',
                                          'TIMED OUT','TIMEOUT','SSL','TLSV1_ALERT','CERTIFICATE VERIFY FAILED')):
         return True
-    if any(marker in text for marker in ('AUTHENTICATION FAILED','AUTH_FAILED','AUTHENTICATIONEXCEPTION',
-                                         'PERMISSION DENIED','BAD PASSWORD','INVALID USERNAME')):
-        return False
     return retryable_direct_error(code or '')
 
 def eligible_relay_nodes(db, admin_id, *, user_id=None, exclude_ip=None, limit=5):

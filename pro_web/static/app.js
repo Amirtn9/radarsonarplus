@@ -80,7 +80,7 @@ async function sharedFetch(path,options){
 async function request(path,options={}){
   // Use signed Telegram initData until it is exchanged for an HttpOnly cookie session.
   const method=String(options.method||'GET').toUpperCase();
-  const response=await sharedFetch(path,{...options,credentials:'same-origin',cache:'no-store',headers:{...(Date.now()-lastInteraction<60000?{'X-User-Activity':'1'}:{}),...(activeWorkspace&&!path.startsWith('/api/billing')&&(!path.startsWith('/api/product')||path.startsWith('/api/product/search'))&&!['/api/me','/api/control/workspaces','/api/control/sessions'].some(p=>path.startsWith(p))?{'X-Workspace-Id':activeWorkspace}:{}),...(auth&&!cookieAuth?{Authorization:'tma '+auth}:{}),...((!auth||cookieAuth)&&method!=='GET'&&method!=='HEAD'?{'X-CSRF-Token':csrfToken}:{}),...options.headers}});
+  const response=await sharedFetch(path,{...options,credentials:'same-origin',cache:'no-store',headers:{...(Date.now()-lastInteraction<60000?{'X-User-Activity':'1'}:{}),...(activeWorkspace&&!path.startsWith('/api/billing')&&(!path.startsWith('/api/product')||path.startsWith('/api/product/search'))&&!['/api/me','/api/control/workspaces','/api/control/sessions','/api/admin/ip-provider-keys'].some(p=>path.startsWith(p))?{'X-Workspace-Id':activeWorkspace}:{}),...(auth&&!cookieAuth?{Authorization:'tma '+auth}:{}),...((!auth||cookieAuth)&&method!=='GET'&&method!=='HEAD'?{'X-CSRF-Token':csrfToken}:{}),...options.headers}});
   if(response.status===401){window.SonarNavigation?.closeMenu();if(document.body?.dataset)delete document.body.dataset.authenticated;if(!isMiniApp()){$('web-auth').hidden=false;if(location.pathname!=='/login')history.replaceState({},'','/login?next='+encodeURIComponent(panelRoutes[state.tab]||'/dashboard'));}else{const banner=$('session-warning');if(banner)banner.hidden=false;}}
   if(!response.ok){let message=`خطای ارتباط (${response.status})`;try{const d=await response.json();message=d.detail||message;}catch{}if(message==='STEP_UP_REQUIRED'&&!options.stepUpRetried){await stepUp();return request(path,{...options,stepUpRetried:true});}throw Error(message);}
   if(options.raw)return response;
@@ -333,7 +333,43 @@ async function loadPreferences(){
   toast(error.message);
  }
 }
-async function loadHealth(){if(!state.admin)return;window.SonarLogs?.load(true);const host=$('health-output');host.textContent='در حال بررسی سلامت...';try{const data=await request('/api/diagnostics/health');host.textContent=JSON.stringify(data,null,2);}catch(e){host.textContent=e.message;}}
+const providerKeyStates={managed:'ذخیره‌شده · رمزگذاری‌شده',environment:'فعال از تنظیمات سرور',not_configured:'تنظیم نشده',cleared:'کلید غیرفعال شده',unavailable:'مخزن در دسترس نیست'};
+let providerKeyBusy=false, providerKeyRevision=0;
+function renderProviderKeys(items){
+ const list=$('ip-provider-key-list');if(!list)return;list.replaceChildren();
+ for(const item of items){
+  const card=elem('section',null,'provider-key-card'),head=elem('div',null,'provider-key-head');
+  head.append(elem('strong',item.name),elem('span',providerKeyStates[item.status]||'نامشخص','muted'));
+  const link=elem('a','دریافت کلید');link.href=item.signup_url;link.target='_blank';link.rel='noopener noreferrer';head.append(link);card.append(head);
+  const form=elem('form',null,'provider-key-form');const input=elem('input');input.type='password';input.autocomplete='off';input.maxLength=512;input.placeholder='کلید جدید API';input.setAttribute('aria-label','کلید جدید '+item.name);input.dir='ltr';input.spellcheck=false;input.required=true;
+  const save=elem('button','ذخیره','primary');save.type='submit';
+  const clear=elem('button','پاک کردن کلید');clear.type='button';
+  const env=elem('button','استفاده از تنظیمات سرور');env.type='button';env.hidden=!['managed','cleared'].includes(item.status);
+  form.append(input,save);card.append(form);const actions=elem('div',null,'provider-key-actions');actions.append(clear,env);card.append(actions);
+  async function change(action,key){
+   if(providerKeyBusy)return;providerKeyBusy=true;providerKeyRevision++;list.inert=true;
+   $('ip-provider-key-status').textContent='در حال ثبت تغییر…';
+   const body={provider:item.id,action};if(action==='save')body.key=key;
+   // Remove the cleartext input immediately; a failed request requires re-entry.
+   input.value='';
+   try{const result=await jsonPost('/api/admin/ip-provider-keys',body);renderProviderKeys(result.providers);$('ip-provider-key-status').textContent='تغییر ذخیره شد؛ استعلام بعدی از تنظیم جدید استفاده می‌کند.';}
+   catch(error){$('ip-provider-key-status').textContent=error.message; }
+   finally{body.key='';list.inert=false;providerKeyBusy=false;}
+  }
+  form.onsubmit=event=>{event.preventDefault();if(input.value.trim())void change('save',input.value.trim());};
+  clear.onclick=async()=>{if(await window.SonarUI.confirm('کلید '+item.name+' غیرفعال شود؟'))void change('clear');};
+  env.onclick=async()=>{if(await window.SonarUI.confirm('کلید سفارشی '+item.name+' برداشته و تنظیم سرور اعمال شود؟'))void change('environment');};
+  if(item.status==='unavailable'){save.disabled=true;clear.disabled=true;env.disabled=true;}
+  list.append(card);
+ }
+}
+async function loadProviderKeys(){
+ if(!state.admin||providerKeyBusy||!$('ip-provider-key-list'))return;
+ const revision=++providerKeyRevision;
+ try{const items=await request('/api/admin/ip-provider-keys');if(revision===providerKeyRevision)renderProviderKeys(items);}
+ catch(error){if(revision===providerKeyRevision)$('ip-provider-key-status').textContent=error.message;}
+}
+async function loadHealth(){if(!state.admin)return;void loadProviderKeys();window.SonarLogs?.load(true);const host=$('health-output');host.textContent='در حال بررسی سلامت...';try{const data=await request('/api/diagnostics/health');host.textContent=JSON.stringify(data,null,2);}catch(e){host.textContent=e.message;}}
 async function supportZip(){const days=Number($('diagnostic-days')?.value||7),remote=$('diagnostic-remote')?.checked!==false;try{$('download-btn').disabled=true;toast(`در حال جمع‌آوری لاگ کامل ${days*24} ساعت اخیر...`);const result=await request(`/api/diagnostics/bundle?days=${days}&include_remote=${remote}`,{raw:true});const blob=await result.blob();const url=URL.createObjectURL(blob);const a=elem('a');a.href=url;a.download=`sonar-v6.9-full-logs-${days*24}h.zip`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('ZIP آماده شد؛ فایل‌های اصلی روی سرور حذف یا تغییر نکرده‌اند.');}catch(e){toast(e.message);}finally{$('download-btn').disabled=false;}}
 async function drawTrend(item){
  try{

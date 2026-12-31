@@ -154,6 +154,11 @@ def background_callback(callback):
 
 async def stop_service_workers(application):
     """Stop infinite service workers before Telegram request clients close."""
+    global _watchdog_task
+    watchdog,_watchdog_task=_watchdog_task,None
+    if watchdog is not None:
+        watchdog.cancel()
+        await asyncio.gather(watchdog,return_exceptions=True)
     stop=application.bot_data.get('enterprise_stop')
     if stop is not None:stop.set()
     tasks=list(application.bot_data.pop('enterprise_tasks',[]))

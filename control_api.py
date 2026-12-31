@@ -96,7 +96,7 @@ def require_elevated(db,session):
 def destructive_request(request):
     path=request.url.path
     return (request.method=='DELETE' and (path=='/api/admin/logs' or path.startswith('/api/services/')) or
-            request.method=='POST' and (path in ('/api/web/logout-all','/api/admin/logs/purge') or path.startswith('/api/operations/') and (path.endswith('/delete') or path.endswith('/rotate-token'))))
+            request.method=='POST' and (path in ('/api/web/logout-all','/api/admin/logs/purge','/api/admin/ip-provider-keys') or path.startswith('/api/operations/') and (path.endswith('/delete') or path.endswith('/rotate-token'))))
 
 class MonitorPolicy(BaseModel):
     interval_seconds:int=Field(default=120,ge=60,le=3600)

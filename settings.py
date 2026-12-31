@@ -2,7 +2,7 @@ import os
 import logging
 import json
 
-PROJECT_VERSION = "6.9.16"
+PROJECT_VERSION = "6.9.17"
 
 # ==============================================================================
 # 📂 FILE PATHS CONFIGURATION

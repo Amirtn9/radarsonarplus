@@ -110,7 +110,7 @@
    const make=(tag,cls,value)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(value!==undefined)e.textContent=String(value);return e;};
    const add=(parent,tag,cls,value)=>{const e=make(tag,cls,value);parent.append(e);return e;};
    const validLevel=v=>['low','medium','high','very_high','unknown'].includes(v)?v:'unknown';
-   const status={ok:'داده دریافت شد',partial:'داده ناقص',quota:'سهمیه پایان یافته',denied:'دسترسی رد شد',unavailable:'دسترسی ممکن نیست',busy:'مشغول',invalid_response:'پاسخ نامعتبر',not_configured:'کلید تنظیم نشده'};
+   const status={ok:'داده دریافت شد',partial:'داده ناقص',quota:'سهمیه پایان یافته',denied:'دسترسی رد شد',unavailable:'دسترسی ممکن نیست',busy:'مشغول',invalid_response:'پاسخ نامعتبر',not_configured:'کلید تنظیم نشده',key_unavailable:'مخزن کلیدها در دسترس نیست'};
    const flags={detected:'گزارش شده',not_detected:'گزارش نشده',conflict:'اختلاف منابع',unknown:'نامشخص'};
    const root=make('section','intel-report');
    const hero=add(root,'div','intel-hero intel-'+validLevel(a.level));

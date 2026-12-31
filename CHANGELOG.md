@@ -1,3 +1,12 @@
+# RadarSonarPlus 6.9.17 — Admin IP API keys and operational resilience (2026-12-31)
+
+- Write-only encrypted runtime vault shared by web and bot with atomic locked writes, legacy environment fallback, explicit clearing, and key-scoped reputation cache. No restart is necessary.
+- Admin-only HTTPS Mini App form, direct private bot entry, masked inputs, protected mutation with existing CSRF/step-up and no credential output.
+- Improve read-only Agent preflight retry with alternate shell encoding; preserve strict target, SSH trust and authentication failures.
+- Distinguish ambiguous Telegram delivery from internal crashes; retry known message edits, not non-idempotent sends. Move profile reads off the event loop and stop the watchdog during shutdown.
+- Signal web service workers together and share a bounded shutdown window; increase systemd graceful-stop budget for in-flight work.
+- Add encrypted-vault, cache refresh, HTTP administrator authorization, and probe/relay regressions.
+
 # RadarSonarPlus 6.9.16 — IPLocation.net IP intelligence (2026-12-31)
 
 - Add optional official IPLocation.net v2 Proxy Check with bearer authentication, independent fraud score, VPN/Proxy/Tor flags, reported operator, proxy type, threat and last-seen age.

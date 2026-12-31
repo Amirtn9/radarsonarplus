@@ -26,7 +26,7 @@ def test_release_check_detects_a_stale_security_label(tmp_path):
         target=tmp_path/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/name,target)
     assert validator.check(tmp_path)==[]
     (tmp_path/'SECURITY.md').write_text('**Release:** `6.9.6`')
-    assert validator.check(tmp_path)==['SECURITY.md: release label must match VERSION (6.9.16)']
+    assert validator.check(tmp_path)==['SECURITY.md: release label must match VERSION (6.9.17)']
 
 
 def test_repository_map_check_is_read_only_and_detects_new_files(tmp_path,monkeypatch):

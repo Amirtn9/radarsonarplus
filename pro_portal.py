@@ -44,7 +44,7 @@ async def lifespan(application):
     finally:
         await stop_web_agent_queue()
 
-app=FastAPI(title='RadarSonarPlus 6.9.16',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+app=FastAPI(title='RadarSonarPlus 6.9.17',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 
 async def _configure_executor():
     # The event loop owns and shuts down its default executor. Giving it the
@@ -410,19 +410,26 @@ async def bootstrap_additive_schemas():
     ]
 
 async def stop_web_agent_queue():
+    tasks=[]
     if hasattr(app.state,'web_agent_stop'):
         app.state.web_agent_stop.set()
-        try:await asyncio.wait_for(app.state.web_agent_task,timeout=15)
-        except asyncio.TimeoutError:
-            log.warning('Web Agent worker still processing a remote installation at shutdown')
+        tasks.append(app.state.web_agent_task)
     if hasattr(app.state,'enterprise_stop'):
         app.state.enterprise_stop.set()
-        for task in getattr(app.state,'enterprise_tasks',[]):
-            try: await asyncio.wait_for(task,timeout=20)
-            except asyncio.TimeoutError: log.warning('Enterprise worker did not stop before timeout')
+        tasks.extend(getattr(app.state,'enterprise_tasks',[]))
+    if tasks:
+        done,pending=await asyncio.wait(tasks,timeout=25)
+        if pending:
+            # A running executor operation cannot be cancelled safely by
+            # cancelling its coroutine; allow the systemd graceful-stop budget
+            # and use existing interrupted-job recovery on the next startup.
+            log.warning('Web shutdown: %s workers still active after grace period',len(pending))
+            for task in pending:task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
     if hasattr(app.state,'database_logs'):
         from log_management import detach_logging
         await asyncio.to_thread(detach_logging,app.state.database_logs)
+
 
 @app.get('/healthz')
 async def health():return {'ok':True,'version':(BASE/'VERSION').read_text().strip()}
@@ -547,6 +554,10 @@ async def notification_delivery(uid:int=Depends(actor)):
 
 @app.get('/api/audit')
 async def audit(uid:int=Depends(actor),owner:int|None=None):return await guarded(store.audit_rows,uid,owner)
+
+
+from provider_key_api import router_for as provider_key_router
+app.include_router(provider_key_router(actor,SUPER_ADMIN_ID))
 
 
 @app.get('/api/admin/logs')
@@ -684,7 +695,7 @@ async def diagnostic_bundle(days:float=Query(default=7,ge=0.125,le=30),
     except Exception as exc:
         log.exception('Diagnostic report failed at stage=%s type=%s',stage,type(exc).__name__)
         raise HTTPException(status_code=503,detail=f'Diagnostic report unavailable at stage {stage}: {type(exc).__name__}')
-    return FileResponse(path,media_type='application/zip',filename=f'radarsonarplus-v6.9.16-full-logs-{int(days*24)}h.zip',
+    return FileResponse(path,media_type='application/zip',filename=f'radarsonarplus-v6.9.17-full-logs-{int(days*24)}h.zip',
                         background=BackgroundTask(path.unlink,missing_ok=True))
 
 class TeamUpdate(BaseModel):

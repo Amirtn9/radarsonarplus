@@ -122,7 +122,7 @@ async def user_profile_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception: pass
     
     uid = update.effective_user.id
-    user = db.get_user(uid)
+    user = await run_sync(db.get_user,uid)
 
     if not user:
         await safe_edit_message(update, "❌ کاربر یافت نشد.")
@@ -134,7 +134,7 @@ async def user_profile_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         join_str = f"{j_join.day} {jdatetime.date.j_months_fa[j_join.month - 1]} {j_join.year}"
     except Exception: join_str = "نامشخص"
 
-    access, time_left = db.check_access(uid)
+    access, time_left = await run_sync(db.check_access,uid)
     if uid == SUPER_ADMIN_ID:
         sub_type = "👑 مدیریت کل (God Mode)"
         expiry_str = "♾ نامحدود"
@@ -142,7 +142,7 @@ async def user_profile_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sub_type = "💎 پریمیوم (VIP)" if has_premium(user,uid,SUPER_ADMIN_ID) else "👤 عادی (Normal)"
         expiry_str = f"{time_left} روز مانده" if isinstance(time_left, int) else "نامحدود"
 
-    servers = db.get_all_user_servers(uid)
+    servers = await run_sync(db.get_all_user_servers,uid)
     srv_count = len(servers)
     capacity = await run_sync(db.workspace_server_limit,uid)
     owner = await run_sync(db.workspace_owner,uid)

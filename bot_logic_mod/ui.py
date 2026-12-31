@@ -13,6 +13,7 @@ async def safe_edit_message(update: Update, text, reply_markup=None, parse_mode=
     Returns:
         telegram.Message | None
     """
+    from telegram.error import NetworkError
     try:
         if update.callback_query:
             # اگر متن/کیبورد تغییر نکرده باشد، تلگرام BadRequest می‌دهد.
@@ -39,8 +40,18 @@ async def safe_edit_message(update: Update, text, reply_markup=None, parse_mode=
                 return await update.message.reply_text(text,reply_markup=reply_markup,parse_mode=None)
         except Exception:
             pass
+    except NetworkError as e:
+        # Editing a known message is idempotent; sending a new message is not.
+        if update.callback_query:
+            try:
+                return await update.callback_query.edit_message_text(text=text,reply_markup=reply_markup,parse_mode=parse_mode)
+            except BadRequest as retry_error:
+                if 'message is not modified' in str(retry_error).lower():return update.callback_query.message
+            except Exception:
+                pass
+        logger.warning("Telegram UI delivery unconfirmed: %s",type(e).__name__)
     except Exception as e:
-        logger.error(f"General Edit Error: {e}")
+        logger.error("General Edit Error: %s",type(e).__name__)
     return None
 
 
@@ -83,9 +94,13 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             return
     # No update/message text, callback payload, command, credentials or locals are serialized.
     frames=traceback.extract_tb(error.__traceback__) if error and error.__traceback__ else []
-    if (update is None and isinstance(error, NetworkError) and not isinstance(error, BadRequest)
-            and any(frame.name == 'get_updates' for frame in frames)):
-        logger.warning('Telegram polling transport failed (%s); polling will retry',type(error).__name__)
+    if isinstance(error, NetworkError) and not isinstance(error, BadRequest):
+        if update is None and any(frame.name == 'get_updates' for frame in frames):
+            logger.warning('Telegram polling transport failed (%s); polling will retry',type(error).__name__)
+        else:
+            # A timed-out send may already have reached Telegram. Do not send
+            # a second failure alert over the same failing transport or replay it.
+            logger.warning('Telegram delivery/transport unconfirmed (%s); no blind resend',type(error).__name__)
         return
     location=' → '.join(f'{os.path.basename(f.filename)}:{f.lineno}:{f.name}' for f in frames[-8:])
     uid=getattr(getattr(update,'effective_user',None),'id',None)

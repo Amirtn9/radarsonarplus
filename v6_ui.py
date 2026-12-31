@@ -63,7 +63,16 @@ async def show(update, text, menu=None):
         try:
             await update.callback_query.edit_message_text(text, parse_mode='HTML', reply_markup=menu)
         except Exception as exc:
-            if 'Message is not modified' not in str(exc):
+            from telegram.error import BadRequest, NetworkError
+            if isinstance(exc, NetworkError) and not isinstance(exc, BadRequest):
+                try:
+                    await update.callback_query.edit_message_text(text, parse_mode='HTML', reply_markup=menu)
+                except BadRequest as retry_error:
+                    if 'message is not modified' not in str(retry_error).lower():
+                        logger.warning('Telegram menu edit unconfirmed: %s',type(retry_error).__name__)
+                except Exception as retry_error:
+                    logger.warning('Telegram menu edit unconfirmed: %s',type(retry_error).__name__)
+            elif 'message is not modified' not in str(exc).lower():
                 try:
                     await update.effective_message.reply_text(text, parse_mode='HTML', reply_markup=menu)
                 except Exception:
@@ -86,8 +95,36 @@ MENUS = {
  'account': ('👤 <b>حساب و همکاران</b>\n\nپروفایل، اعتبار و فضای کاری مشترک.',
     [('👤 پروفایل من','user_profile'),('💳 اعتبار و اشتراک','wallet_menu'),('👥 هم‌گروهی و فضای مشترک','ui_team_home'),('🤝 دعوت دوستان','referral_menu'),('🌐 کد ورود وب‌سایت','gen_web_token'),('💎 مرکز Pro','pro_home')]),
  'admin': ('👑 <b>مدیریت ربات</b>\n\nاین بخش فقط برای مدیر اصلی است.',
-    [('💳 اشتراک و فروش','bill_console'),('👥 مدیریت کاربران','admin_users_page_1'),('🔎 جست‌وجوی کاربر','admin_search_start'),('🖥 سرورهای کاربران','admin_all_servers_1'),('🛰 مدیریت ایجنت‌ها','admin_agent_dashboard'),('📊 ترافیک Agentها','fleet_traffic'),('📦 پشتیبان‌گیری','admin_backup_get'),('📢 پیام همگانی','admin_broadcast_start'),('⚙️ تنظیمات مدیریت','admin_panel_main'),('🩺 عیب‌یابی','v6_diag')]),
+    [('💳 اشتراک و فروش','bill_console'),('👥 مدیریت کاربران','admin_users_page_1'),('🔎 جست‌وجوی کاربر','admin_search_start'),('🖥 سرورهای کاربران','admin_all_servers_1'),('🛰 مدیریت ایجنت‌ها','admin_agent_dashboard'),('📊 ترافیک Agentها','fleet_traffic'),('📦 پشتیبان‌گیری','admin_backup_get'),('📢 پیام همگانی','admin_broadcast_start'),('🔐 کلیدهای API اعتبار IP','v6_ip_keys'),('⚙️ تنظیمات مدیریت','admin_panel_main'),('🩺 عیب‌یابی','v6_diag')]),
 }
+
+
+async def provider_keys_menu(update, context):
+    """Launch the existing authenticated HTTPS Mini App; never request keys in chat."""
+    if not is_admin(update) or not update.effective_chat or update.effective_chat.type!='private':
+        await _safe_answer(update.callback_query,'فقط مدیر اصلی در گفت‌وگوی خصوصی دسترسی دارد.',show_alert=True)
+        return
+    from urllib.parse import urlsplit,urlunsplit
+    from telegram import WebAppInfo
+    import os
+    url=os.getenv('SONAR_WEBAPP_URL','').strip() or os.getenv('SONAR_WEB_ORIGIN','').strip()
+    try:
+        parsed=urlsplit(url)
+        valid=parsed.scheme=='https' and bool(parsed.hostname) and not parsed.username and not parsed.password
+    except ValueError:
+        valid=False
+    buttons=[]
+    if valid:
+        target=urlunsplit((parsed.scheme,parsed.netloc,'/support','',''))
+        buttons.append([B('🔐 باز کردن فرم امن کلیدها',web_app=WebAppInfo(url=target))])
+        buttons.append([B('🌐 ورود با کد یک‌بارمصرف',callback_data='gen_web_token')])
+    buttons.append([B('🔙 مدیریت ربات',callback_data='v6_admin')])
+    text=('🔐 <b>مدیریت کلیدهای API اعتبار IP</b>\n\n'
+          'از فرم امن داخل Mini App کلید هر سرویس را ثبت، جایگزین یا پاک کنید. '
+          'تغییر بدون SSH و راه‌اندازی مجدد اعمال می‌شود. کلیدها را در پیام تلگرام نفرستید.')
+    if not valid:
+        text+='\n\n⚠️ آدرس HTTPS پنل هنوز پیکربندی نشده است.'
+    await show(update,text,M(buttons))
 
 
 async def dashboard(update, context):
@@ -336,7 +373,7 @@ async def guide_menu(update, context):
     parsed=urlsplit(os.getenv('SONAR_WEBAPP_URL','').strip())
     buttons=[]
     if parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password:
-        guide_url=urlunsplit((parsed.scheme,parsed.netloc,'/guide','v=6.9.16',''))
+        guide_url=urlunsplit((parsed.scheme,parsed.netloc,'/guide','v=6.9.17',''))
         buttons.append([B('📚 آکادمی تعاملی؛ آموزش کامل و فرهنگ دکمه‌ها',web_app=WebAppInfo(url=guide_url))])
     for item in chapters:
         buttons.append([B(item['title'],callback_data=f"v6_lesson_{item['id']}_0")])
@@ -382,6 +419,7 @@ def register(app):
     app.add_handler(SecureCallbackQueryHandler(dashboard,pattern=r'^v6_home$'),group=0)
     app.add_handler(SecureCallbackQueryHandler(return_to_section,pattern=r'^v6_return$'),group=0)
     app.add_handler(SecureCallbackQueryHandler(section,pattern=r'^v6_(servers|configs|monitor|tools|settings|account|admin)$'),group=0)
+    app.add_handler(SecureCallbackQueryHandler(provider_keys_menu,pattern=r'^v6_ip_keys$'),group=0)
     app.add_handler(SecureCallbackQueryHandler(diag_menu,pattern=r'^v6_diag$'),group=0)
     app.add_handler(SecureCallbackQueryHandler(diag_health,pattern=r'^v6_diag_health$'),group=0)
     app.add_handler(SecureCallbackQueryHandler(diag_zip_entry,pattern=r'^v6_diag_zip(?:_agents|_h(?:3|6|12|24|48|72|168))?$'),group=0)

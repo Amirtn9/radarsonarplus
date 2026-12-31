@@ -6,6 +6,8 @@ SSH material, or user information are sent. Results are short-lived in memory.
 from __future__ import annotations
 
 import ipaddress
+import hashlib
+import logging
 import math
 import os
 import threading
@@ -18,6 +20,10 @@ import json
 import unicodedata
 
 import requests
+from provider_keys import credentials
+
+# IPQS and some legacy APIs carry keys in HTTPS paths/query strings.
+logging.getLogger("urllib3.connectionpool").setLevel(logging.WARNING)
 
 _CACHE = OrderedDict()
 _LOCK = threading.RLock()
@@ -110,10 +116,10 @@ def _same_ip(value,ip):
 
 
 
-def _proxycheck(ip):
+def _proxycheck(ip, key=None):
     result = _empty('ProxyCheck.io', 'unavailable')
     params = {'tag': '0'}
-    key = os.getenv('SONAR_PROXYCHECK_API_KEY', '').strip()
+    key = credentials()['proxycheck'][0] if key is None else key
     if key:
         params['key'] = key
     raw, status = _request('https://proxycheck.io/v3/' + quote(ip, safe=':'), params)
@@ -142,8 +148,8 @@ def _proxycheck(ip):
     return result
 
 
-def _ipqs(ip):
-    key = os.getenv('SONAR_IPQS_API_KEY', '').strip()
+def _ipqs(ip, key=None):
+    key = credentials()['ipqs'][0] if key is None else key
     if not key:
         return _empty('IPQualityScore', 'not_configured')
     result = _empty('IPQualityScore', 'unavailable')
@@ -164,8 +170,8 @@ def _ipqs(ip):
     return result
 
 
-def _abuseipdb(ip):
-    key=os.getenv('SONAR_ABUSEIPDB_API_KEY','').strip()
+def _abuseipdb(ip, key=None):
+    key = credentials()['abuseipdb'][0] if key is None else key
     result=_empty('AbuseIPDB','not_configured' if not key else 'unavailable')
     if not key:return result
     raw,status=_request('https://api.abuseipdb.com/api/v2/check',{'ipAddress':ip,'maxAgeInDays':90},
@@ -186,8 +192,8 @@ def _abuseipdb(ip):
     return result
 
 
-def _ipinfo(ip):
-    key=os.getenv('SONAR_IPINFO_TOKEN','').strip()
+def _ipinfo(ip, key=None):
+    key = credentials()['ipinfo'][0] if key is None else key
     result=_empty('IPinfo','not_configured' if not key else 'unavailable')
     if not key:return result
     raw,status=_request('https://api.ipinfo.io/lookup/'+quote(ip,safe=':'),{'token':key})
@@ -206,9 +212,9 @@ def _ipinfo(ip):
     return result
 
 
-def _iplocation(ip):
+def _iplocation(ip, key=None):
     """Official IPLocation.net v2, not a scrape of its public lookup page."""
-    key = os.getenv('SONAR_IPLOCATION_API_KEY', '').strip()
+    key = credentials()['iplocation'][0] if key is None else key
     result = _empty('IPLocation.net', 'not_configured' if not key else 'unavailable')
     if not key:
         return result
@@ -315,10 +321,10 @@ def _tor_project(ip):
     return result
 
 
-def _cached(provider, ip, lookup):
+def _cached(provider, ip, lookup, credential_fingerprint=None):
     # A bounded cache and concurrency cap protect provider quotas; holding the
     # lock only for cache bookkeeping avoids blocking other IPs during I/O.
-    key = (provider, ip)
+    key = (provider, ip, credential_fingerprint)
     with _LOCK:
         hit = _CACHE.get(key)
         if hit and hit[0] > time.monotonic():
@@ -350,17 +356,35 @@ def lookup_ip(value, *, include_ipqs=True):
     if ip is None:
         return {'ip': None, 'status': 'unsupported_target', 'providers': []}
     # The historical datacenter action uses only ProxyCheck; no extra disclosure.
-    specs=[('ProxyCheck.io',_proxycheck,None)]
+    specs=[('ProxyCheck.io',_proxycheck,'proxycheck')]
     if include_ipqs:
-        specs += [('IPQualityScore',_ipqs,'SONAR_IPQS_API_KEY'),
-                  ('AbuseIPDB',_abuseipdb,'SONAR_ABUSEIPDB_API_KEY'),
-                  ('IPinfo',_ipinfo,'SONAR_IPINFO_TOKEN'),
-                  ('IPLocation.net',_iplocation,'SONAR_IPLOCATION_API_KEY'),
+        specs += [('IPQualityScore',_ipqs,'ipqs'),
+                  ('AbuseIPDB',_abuseipdb,'abuseipdb'),
+                  ('IPinfo',_ipinfo,'ipinfo'),
+                  ('IPLocation.net',_iplocation,'iplocation'),
                   ('RIPEstat',_ripestat,None),('Tor Project',_tor_project,None)]
+    snapshot = credentials()
     def run(spec):
-        name,fn,key=spec
-        if key and not os.getenv(key,'').strip():return _empty(name,'not_configured')
-        return _cached(name,ip,fn)
+        name,fn,slug=spec
+        if not slug:return _cached(name,ip,fn)
+        key, state = snapshot[slug]
+        if state == 'unavailable':return _empty(name,'key_unavailable')
+        if not key and slug != 'proxycheck':return _empty(name,'not_configured')
+        fingerprint = hashlib.sha256(key.encode()).digest()
+        def lookup(target):
+            result=fn(target,key=key)
+            # Provider text is untrusted; never let an echoed key appear in a report.
+            if key:
+                def scrub(value):
+                    if isinstance(value,str):
+                        return value.replace(key,'[REDACTED]') if len(key)>=8 else ('[REDACTED]' if value==key else value)
+                    if isinstance(value,dict):return {k:scrub(v) for k,v in value.items()}
+                    if isinstance(value,list):return [scrub(v) for v in value]
+                    return value
+                for field in ('network','operator','evidence'):
+                    result[field]=scrub(result.get(field))
+            return result
+        return _cached(name,ip,lookup,fingerprint)
     if len(specs)==1:providers=[run(specs[0])]
     else:
         # Per-report workers are capped by the same global network semaphore.
@@ -375,7 +399,7 @@ def lookup_ip(value, *, include_ipqs=True):
 _STATUS = {'ok':'داده دریافت شد', 'partial':'داده ناقص', 'quota':'سهمیه پایان یافته',
            'denied':'دسترسی رد شد', 'unavailable':'سرویس در دسترس نیست',
            'busy':'سرویس مشغول است', 'invalid_response':'پاسخ نامعتبر',
-           'not_configured':'کلید تنظیم نشده'}
+           'not_configured':'کلید تنظیم نشده','key_unavailable':'مخزن کلیدها در دسترس نیست'}
 _FLAG_LABELS = {'proxy':'Proxy', 'vpn':'VPN', 'tor':'Tor (تشخیص سرویس)', 'hosting':'دیتاسنتر',
                 'anonymous':'ناشناس‌ساز', 'compromised':'آلوده گزارش‌شده', 'scraper':'Scraper',
                 'active_vpn':'VPN فعال', 'active_tor':'Tor فعال', 'recent_abuse':'سوءاستفاده اخیر',
@@ -460,12 +484,14 @@ def analyse(report):
     reputation=[r for r in usable if r['provider']!='RIPEstat' and r['provider']!='Tor Project']
     if not scores:insights.append('هیچ امتیاز ریسک یا تقلب معتبر دریافت نشده؛ درباره کیفیت IP نمی‌توان نتیجه عددی گرفت.')
     elif len(scores)==1:insights.append('فقط یک منبع امتیاز داده است؛ برای ارزیابی مستقل، کلید منابع دیگر را تنظیم کنید.')
+    if any(row.get('status')=='key_unavailable' for row in rows):
+        insights.append('مخزن رمزگذاری‌شده کلیدهای API در دسترس نیست؛ مدیر باید وضعیت آن را بررسی کند.')
     if sum(row.get('status')=='not_configured' for row in rows):
         insights.append('برخی منابع به دلیل نبود کلید API بررسی نشده‌اند.')
     return {'level':peak['level'] if peak else 'unknown','label':_LEVELS[peak['level']] if peak else 'نامشخص',
             'peak':peak,'scores':scores,'signals':signals,'network':network,'operators':operators,'insights':insights,
             'coverage':{'received':len(usable),'total':len(rows),'reputation':len(reputation),'scored':len(scores),
-                        'configured':sum(r.get('status')!='not_configured' for r in rows)},
+                        'configured':sum(r.get('status') not in ('not_configured','key_unavailable') for r in rows)},
             'disclaimer':'امتیازها مستقل‌اند و میانگین یا احتمال کلاهبرداری نیستند. عدم تشخیص، ضمانت پاکی IP نیست؛ وضعیت محتوای ترافیک یا فعال بودن VPN روی سرور از این داده‌ها اثبات نمی‌شود.'}
 
 

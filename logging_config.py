@@ -145,6 +145,8 @@ class ColoredConsoleFormatter(logging.Formatter):
 # Apply redaction AFTER formatting, including exception traces and third-party messages.
 import re as _redact_re
 _SENSITIVE = (
+    (_redact_re.compile(r'(?i)(/api/json/ip/)[^/\s?]+(/)'), r'\1[REDACTED]\2'),
+    (_redact_re.compile(r'(?i)(SONAR_(?:PROXYCHECK_API_KEY|IPQS_API_KEY|ABUSEIPDB_API_KEY|IPINFO_TOKEN|IPLOCATION_API_KEY))([=:\s]+)([^\s,;]+)'), r'\1\2[REDACTED]'),
     (_redact_re.compile(r'\b[0-9]{6,15}:[A-Za-z0-9_-]{20,}\b'), '[TELEGRAM_TOKEN_REDACTED]'),
     (_redact_re.compile(r'(?i)(SONAR_AGENT_TOKEN|SONAR_DB_PASSWORD|password|authorization|token)([=:\s]+)([^\s,;]+)'), r'\1\2[REDACTED]'),
 )

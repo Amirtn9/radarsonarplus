@@ -103,7 +103,7 @@ class IPLocation(unittest.TestCase):
             rep.lookup_ip(IP)
             rep.lookup_ip(IP,include_ipqs=False)
             rep.lookup_ip('127.0.0.1')
-            loc.assert_called_once_with(IP)
+            loc.assert_called_once_with(IP,key=KEY)
 
 
 if __name__=='__main__':

@@ -84,20 +84,28 @@ SONAR_PROBE'''
 
 def probe(run, progress=None):
     _emit(progress, 'preflight', 'سیستم‌عامل، Python، معماری و دیسک')
-    ok, out = run(PREFLIGHT, 35)
-    if not ok and _is_ssh_transport_failure(ok, out):
-        raise RuntimeError('SSH_TRANSPORT_UNAVAILABLE: مسیر SSH/Agent هنگام بررسی اولیه مقصد در دسترس نبود. ' + str(out)[-170:])
-    if not ok: raise RuntimeError('PREFLIGHT_FAILED: Python 3 or SSH/sudo unavailable: ' + str(out)[-170:])
-    rows = [line.strip().partition('=')[2] for line in str(out).splitlines()
-            if line.strip().startswith('SONAR_PROBE=')]
-    if len(rows) != 1:
-        raise ValueError('PREFLIGHT_INVALID: missing or ambiguous SONAR_PROBE marker')
-    try:
-        value = json.loads(rows[0])
-    except (ValueError,TypeError):
-        raise ValueError('PREFLIGHT_INVALID: remote probe returned invalid JSON') from None
-    # Preserve UNSUPPORTED_TARGET/DISK_SPACE_LOW instead of hiding all failures.
-    return target_from_json(value)
+    # Some SSH relays/shell wrappers drop heredoc output. Retry only the
+    # read-only probe, using a quoted Python -c command instead of stdin.
+    code=PREFLIGHT.split('\n',1)[1].rsplit('\nSONAR_PROBE',1)[0]
+    commands=(PREFLIGHT, 'python3 -c '+shlex.quote(code))
+    for attempt,command in enumerate(commands):
+        ok,out=run(command,35)
+        if not ok and _is_ssh_transport_failure(ok,out):
+            raise RuntimeError('SSH_TRANSPORT_UNAVAILABLE: مسیر SSH/Agent هنگام بررسی اولیه مقصد در دسترس نبود.')
+        if not ok:
+            raise RuntimeError('PREFLIGHT_FAILED: Python 3 or SSH/sudo unavailable')
+        rows=[line.strip().partition('=')[2] for line in str(out).splitlines()
+              if line.strip().startswith('SONAR_PROBE=')]
+        try:
+            if len(rows)!=1:raise ValueError('PREFLIGHT_INVALID: missing or ambiguous SONAR_PROBE marker')
+            try:value=json.loads(rows[0])
+            except (ValueError,TypeError):raise ValueError('PREFLIGHT_INVALID: remote probe returned invalid JSON') from None
+            return target_from_json(value)
+        except ValueError as exc:
+            # Never bypass a valid unsupported target or failed disk requirement.
+            if not str(exc).startswith('PREFLIGHT_INVALID:') or attempt:raise
+            _emit(progress,'preflight_retry','تکرار بررسی اولیه با روش بدون heredoc')
+    raise ValueError('PREFLIGHT_INVALID: remote probe unavailable')
 
 def _venv_preflight(run, timeout=35):
     """Create a throw-away venv and verify its pip; --help alone is insufficient."""

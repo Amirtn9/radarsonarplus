@@ -1,6 +1,6 @@
-> نسخه جاری **۶.۹.۱۶** (`6.9.16`): [افزودن IPLocation.net به تحلیل اعتبار IP](docs/RELEASE_6_9_16_FA.md).
+> نسخه جاری **۶.۹.۱۷** (`6.9.17`): [مدیریت امن کلیدهای API و پایداری سرویس‌ها](docs/RELEASE_6_9_17_FA.md).
 
-# SONAR RADAR PRO 6.9.16 — رابط یکپارچه وب و Mini App
+# SONAR RADAR PRO 6.9.17 — رابط یکپارچه وب و Mini App
 
 این بسته، نسخه بازطراحی‌شده رابط پنل وب و Telegram Mini App پروژه SONAR RADAR PRO است. رابط جدید از یک پوسته، یک Design System و همان API احراز هویت‌شده استفاده می‌کند؛ برای وب دسکتاپ و Telegram WebView دو نسخه مستقل ساخته نشده است.
 

@@ -16,6 +16,8 @@ def literal(node):
 
 
 def explanation(label, callback):
+    if callback=='v6_ip_keys':
+        return 'فرم امن ثبت، جایگزینی و حذف کلیدهای سرویس اعتبار IP فقط برای مدیر اصلی؛ بدون نمایش مجدد کلید و بدون SSH.'
     if callback.startswith('act_ipreputation_'):
         return 'IP عمومی سرور را با ProxyCheck.io، RIPEstat، فهرست رسمی Tor و منابع کلیددار IPQualityScore، AbuseIPDB، IPinfo و IPLocation.net مقایسه می‌کند. امتیازها مستقل‌اند؛ نبود کلید یا اختلاف منابع به‌صراحت نمایش داده می‌شود.'
     if callback.startswith('admin_emoji_'):

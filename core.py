@@ -203,7 +203,7 @@ class ServerMonitor:
                         if route_db is not None: record_relay_result(route_db,node.get('id'),False)
                     except Exception:
                         pass
-                    logger.warning('SSH relay unavailable; agent_id=%s; error_type=%s',node.get('id'),type(relay_error).__name__)
+                    logger.warning('SSH relay unavailable; agent_id=%s; error_type=%s; code=%s; trying next eligible route',node.get('id'),type(relay_error).__name__,relay_code.split(':',1)[0])
             raise direct_error
 
     @staticmethod
