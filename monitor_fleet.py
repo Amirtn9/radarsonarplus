@@ -541,6 +541,10 @@ INSTALL_SCOPE="""(s.owner_id=%s OR EXISTS (
       AND u.is_banned=0 AND root.is_banned=0
       AND NOT EXISTS (SELECT 1 FROM pro_team p WHERE p.owner_id=s.owner_id
           AND p.member_id=w.member_id AND p.role NOT IN ('manager','technical'))
+) OR EXISTS (
+    SELECT 1 FROM sonar_install_grants g JOIN sonar_installation i ON i.id=1 AND i.admin_id=g.admin_id
+    JOIN users u ON u.user_id=g.owner_id AND u.is_banned=0
+    WHERE g.server_id=s.id AND g.owner_id=s.owner_id AND g.admin_id=%s
 ))"""
 
 
@@ -549,7 +553,7 @@ def install_candidates(db,admin_id):
         FROM servers s WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
         AND {INSTALL_SCOPE}
         ORDER BY CASE WHEN s.location_type='ir' THEN 0 ELSE 1 END,s.id LIMIT 500""",
-        (int(admin_id),int(admin_id)),fetch='all')
+        (int(admin_id),int(admin_id),int(admin_id)),fetch='all')
 
 
 def queue_installs(db,admin_id,server_ids,mode):
@@ -562,7 +566,7 @@ def queue_installs(db,admin_id,server_ids,mode):
         cur.execute(f'''SELECT s.id,s.ws_port,s.owner_id,s.location_type,s.is_active,
                        {INSTALL_SCOPE} AS install_allowed FROM servers s
                        WHERE s.id=ANY(%s) ORDER BY s.id FOR UPDATE OF s''',
-                       (int(admin_id),int(admin_id),ids))
+                       (int(admin_id),int(admin_id),int(admin_id),ids))
         rows=cur.fetchall()
         if (len(rows)!=len(ids) or any(r['location_type'] not in ('ir','ext') or not r['is_active'] or not r['install_allowed'] for r in rows)):
             raise PermissionError('Bulk installation requires an active server in an authorized technical workspace')
@@ -637,7 +641,7 @@ async def fleet_install_job(context):
         server=await asyncio.to_thread(db.execute,
           f"""SELECT s.* FROM servers s WHERE s.id=%s AND s.is_active=1
               AND s.location_type IN ('ir','ext') AND {INSTALL_SCOPE}""",
-          (task['server_id'],int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID)),'one')
+          (task['server_id'],int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID)),'one')
         if not server:
             await asyncio.to_thread(job_state,db,job_id,'not_found','failed','SERVER_NOT_FOUND');return
         def install():
@@ -687,3 +691,61 @@ async def fleet_install_job(context):
         except (psycopg2.OperationalError, PoolError):
             # Running jobs will be flagged for review after the stale timeout.
             logger.warning('Fleet installation state could not be saved; operator review required')
+
+
+def install_grant_schema(db):
+    """Owner-approved installation only. No shell, relay or public probe grant."""
+    with db.get_connection() as (conn,cur):
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS sonar_install_grants(
+          server_id INTEGER PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+          owner_id BIGINT NOT NULL, admin_id BIGINT NOT NULL,
+          granted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), CHECK(owner_id<>admin_id));
+        CREATE OR REPLACE FUNCTION sonar_end_install_grant() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN
+          UPDATE monitor_fleet_install_jobs SET state='failed',stage='revoked',
+              error_code='GRANT_REVOKED',updated_at=NOW()
+            WHERE server_id=OLD.server_id AND requested_by=OLD.admin_id AND state='queued';
+          INSERT INTO pro_audit(owner_id,actor_id,event,target)
+            VALUES(OLD.owner_id,COALESCE(NULLIF(current_setting('sonar.actor',true),'')::bigint,0),
+                   'agent.install_grant.revoked',OLD.server_id::text);
+          RETURN OLD;
+        END $$;
+        DROP TRIGGER IF EXISTS sonar_install_grant_end ON sonar_install_grants;
+        CREATE TRIGGER sonar_install_grant_end AFTER DELETE ON sonar_install_grants
+          FOR EACH ROW EXECUTE FUNCTION sonar_end_install_grant();
+        CREATE OR REPLACE FUNCTION sonar_reset_install_grant() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN
+          DELETE FROM sonar_install_grants WHERE server_id=OLD.id;
+          RETURN NEW;
+        END $$;
+        DROP TRIGGER IF EXISTS sonar_install_identity ON servers;
+        CREATE TRIGGER sonar_install_identity AFTER UPDATE OF owner_id,ip,port,username,password ON servers
+          FOR EACH ROW WHEN ((OLD.owner_id,OLD.ip,OLD.port,OLD.username,OLD.password)
+          IS DISTINCT FROM (NEW.owner_id,NEW.ip,NEW.port,NEW.username,NEW.password))
+          EXECUTE FUNCTION sonar_reset_install_grant();
+        """)
+        conn.commit()
+
+
+def set_install_grant(db,owner,sid,admin,enabled,expected=None):
+    from workspace_service import ACTOR_ID,API_TOKEN_WORKSPACE
+    if not admin or owner==admin or ACTOR_ID.get()!=owner or API_TOKEN_WORKSPACE.get():
+        raise PermissionError
+    with db.get_connection() as (conn,cur):
+        cur.execute("""SELECT s.ip,s.port,s.username,s.xmin::text AS revision FROM servers s
+            JOIN sonar_installation i ON i.id=1 AND i.admin_id=%s
+            JOIN users u ON u.user_id=s.owner_id AND u.is_banned=0
+            WHERE s.id=%s AND s.owner_id=%s FOR UPDATE OF s""",(admin,sid,owner))
+        server=cur.fetchone()
+        if not server:raise PermissionError
+        if enabled:
+            if not expected or server['revision']!=expected:raise ValueError('stale confirmation')
+            cur.execute("""INSERT INTO sonar_install_grants(server_id,owner_id,admin_id)
+                VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING server_id""",(sid,owner,admin))
+            if not cur.fetchone():raise ValueError('existing grant')
+            cur.execute("""INSERT INTO pro_audit(owner_id,actor_id,event,target,detail)
+                VALUES(%s,%s,'agent.install_grant.created',%s,%s)""",(owner,owner,str(sid),str(admin)))
+        else:
+            cur.execute('DELETE FROM sonar_install_grants WHERE server_id=%s AND owner_id=%s',(sid,owner))
+        conn.commit()

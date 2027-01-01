@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 27
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 28
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -1654,3 +1654,34 @@ def test_workspace_transfer_api_confirmation(isolated_database):
         assert client.post(path,json={'successor':903,'confirmed':True}).status_code==409
         assert client.post(path,json={'successor':902,'confirmed':True}).status_code==200
         assert db.workspace_owner(902)==902
+
+
+def test_owner_install_grant_is_scoped_revocable_and_audited(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from monitor_fleet import install_candidates,queue_installs,set_install_grant
+    from workspace_service import ACTOR_ID
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("UPDATE sonar_installation SET admin_id=901 WHERE id=1")
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Admin'),(902,'Owner'),(903,'Other')")
+    sid=db.execute("INSERT INTO servers(owner_id,name,ip,port) VALUES(902,'fixture','192.0.2.1',22) RETURNING id",fetch='one')['id']
+    def revision():
+        return db.execute('SELECT xmin::text AS rev FROM servers WHERE id=%s',(sid,),fetch='one')['rev']
+    with pytest.raises(PermissionError):queue_installs(db,901,[sid],'stored')
+    token=ACTOR_ID.set(902)
+    try:
+        with pytest.raises(PermissionError):set_install_grant(db,903,sid,901,True,revision())
+        with pytest.raises(PermissionError):set_install_grant(db,902,sid,903,True,revision())
+        with pytest.raises(ValueError):set_install_grant(db,902,sid,901,True,'stale')
+        set_install_grant(db,902,sid,901,True,revision())
+        assert not install_candidates(db,903)
+        assert [x['id'] for x in install_candidates(db,901)]==[sid]
+        assert not db.execute('SELECT 1 FROM monitor_fleet_nodes WHERE server_id=%s',(sid,),fetch='one')
+        job=queue_installs(db,901,[sid],'stored')[0]
+        set_install_grant(db,902,sid,901,False)
+        assert db.execute('SELECT error_code FROM monitor_fleet_install_jobs WHERE id=%s',(job,),fetch='one')['error_code']=='GRANT_REVOKED'
+        set_install_grant(db,902,sid,901,True,revision())
+        db.execute("UPDATE servers SET ip='192.0.2.2' WHERE id=%s",(sid,))
+        assert not install_candidates(db,901)
+        assert len(db.execute("SELECT id FROM pro_audit WHERE event LIKE 'agent.install_grant.%'",fetch='all'))==4
+    finally:ACTOR_ID.reset(token)

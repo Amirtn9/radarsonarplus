@@ -34,7 +34,7 @@ async def manage(update,context):
             WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
               AND ({INSTALL_SCOPE} OR EXISTS(SELECT 1 FROM monitor_fleet_nodes offered WHERE offered.server_id=s.id AND offered.offered_by=s.owner_id)
                    OR f.enabled=TRUE)
-            ORDER BY CASE WHEN s.location_type='ir' THEN 0 ELSE 1 END,s.id LIMIT 250''',(int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID)),fetch='all')
+            ORDER BY CASE WHEN s.location_type='ir' THEN 0 ELSE 1 END,s.id LIMIT 250''',(int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID)),fetch='all')
         options={int(row['id']):dict(row) for row in rows or []}
         offers=available_workspace_nodes(db,SUPER_ADMIN_ID,SUPER_ADMIN_ID)
         return options,offers
@@ -109,7 +109,7 @@ async def dispatch(update,context):
             jobs=await run_sync(queue_installs,Database(),SUPER_ADMIN_ID,ids,mode)
             await q.edit_message_text(f'⏳ {len(jobs)} درخواست نصب در صف ثبت شد.\n\nپیشرفت از طریق پنل وب قابل مشاهده است. نصب پس از بررسی واقعی WSS موفق اعلام می‌شود.',reply_markup=Markup([[Button('🔙 فهرست',callback_data='fleet_manage')]]))
         except PermissionError:
-            await q.edit_message_text('❌ انتخاب مجاز نیست: سرور باید فعال، دارای منطقهٔ معتبر و در فضای دارای مجوز فنی باشد. برای سرور خصوصی، نصب توسط مالک انجام می‌شود.',reply_markup=Markup([[Button('🔙 بازگشت',callback_data='fleet_manage')]]))
+            await q.edit_message_text('❌ انتخاب مجاز نیست: سرور باید فعال، دارای منطقهٔ معتبر و در فضای دارای مجوز فنی باشد. مالک می‌تواند در ابزارهای پیشرفتهٔ سرور، مجوز نصب بدهد.',reply_markup=Markup([[Button('🔙 بازگشت',callback_data='fleet_manage')]]))
         except ValueError:
             await q.edit_message_text('⚠️ درخواست نصب با صف فعلی یا انتخاب سرورها تداخل دارد. وضعیت نصب‌های قبلی را در پنل بررسی کنید.',reply_markup=Markup([[Button('🔙 بازگشت',callback_data='fleet_manage')]]))
         except Exception:

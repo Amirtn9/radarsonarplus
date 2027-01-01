@@ -234,12 +234,56 @@ async def server_settings(update,context):
             [B('⬅️ بازگشت',callback_data=f'detail_{sid}')]]))
 
 
+async def install_permission(update,context):
+    import secrets
+    from settings import SUPER_ADMIN_ID
+    from monitor_fleet import set_install_grant
+    actor=update.effective_user.id
+    action,raw=update.callback_query.data.split('_')[-2:]
+    pending=context.user_data.pop('install_permission',None)
+    try:
+        if action=='confirm':
+            if not pending or pending[0]!=raw or pending[1]!=actor or pending[3]!=SUPER_ADMIN_ID:
+                raise ValueError
+            _,_,sid,admin,revision=pending
+            await run_sync(set_install_grant,db,actor,sid,admin,True,revision)
+            await show(update,'مجوز نصب Agent ثبت شد.',back(f'ui_server_advanced_{sid}'))
+            return
+        sid=int(raw)
+        if action=='revoke':
+            await run_sync(set_install_grant,db,actor,sid,SUPER_ADMIN_ID,False)
+            await show(update,'مجوز نصب لغو شد. عملیات در حال اجرا ممکن است به پایان برسد.',back(f'ui_server_advanced_{sid}'))
+            return
+        row=await run_sync(db.execute,"""SELECT s.name,s.ip,s.port,s.xmin::text AS revision,
+            g.admin_id FROM servers s LEFT JOIN sonar_install_grants g ON g.server_id=s.id
+            WHERE s.id=%s AND s.owner_id=%s""",(sid,actor),'one')
+        if not row or actor==SUPER_ADMIN_ID or not SUPER_ADMIN_ID:raise PermissionError
+        label=html.escape(f"{row['name']} • {row['ip']}:{row['port']}")
+        if row['admin_id']:
+            msg=f"مجوز نصب Agent برای مدیر {row['admin_id']} روی {label} فعال است. لغو مجوز، نصب‌های در صف را لغو می‌کند."
+            button=B('لغو مجوز نصب',callback_data=f'ui_grant_revoke_{sid}')
+        else:
+            nonce=secrets.token_hex(10)
+            context.user_data['install_permission']=(nonce,actor,sid,SUPER_ADMIN_ID,row['revision'])
+            msg=(f'آیا مدیر {SUPER_ADMIN_ID} اجازه داشته باشد روی {label} با دسترسی SSH ذخیره‌شده Agent نصب یا دوباره نصب کند؟ '
+                 'این مجوز تا زمان لغو معتبر است و برای هر نصب تأیید مجدد نمی‌خواهد. اشتراک عمومی و اجرای آزاد فرمان مجاز نمی‌شود.')
+            button=B('تأیید مجوز نصب',callback_data=f'ui_grant_confirm_{nonce}')
+        await show(update,msg,M([[button],[B('بازگشت',callback_data=f'ui_server_advanced_{sid}')]]))
+    except (ValueError,PermissionError):
+        await show(update,'مجوز تغییر نکرد. مالکیت و مشخصات سرور را مجدداً بررسی کنید.',back('v6_servers'))
+
+
 async def server_advanced(update,context):
     sid=int(update.callback_query.data.rsplit('_',1)[1])
     srv=await run_sync(db.get_server_for_user,sid,update.effective_user.id)
     if not srv:
         await safe_callback_answer(update.callback_query, 'سرور در دسترس نیست.',show_alert=True);return
-    kb=M([
+    from settings import SUPER_ADMIN_ID
+    context.user_data.pop('install_permission',None)
+    grants=[]
+    if srv.get('owner_id')==update.effective_user.id and update.effective_user.id!=SUPER_ADMIN_ID:
+        grants=[[B('مدیریت مجوز نصب Agent',callback_data=f'ui_grant_view_{sid}')]]
+    kb=M(grants+[
       [B('🏢 اطلاعات دیتاسنتر',callback_data=f'act_datacenter_{sid}'),B('📝 گزارش جهانی',callback_data=f'act_fullreport_{sid}')],
       [B('🛡 تحلیل هوشمند اعتبار IP',callback_data=f'act_ipreputation_{sid}')],
       [B('📥 نصب ابزار سرعت',callback_data=f'act_installspeed_{sid}'),B('📦 بروزرسانی مخازن',callback_data=f'act_repoupdate_{sid}')],
@@ -328,6 +372,7 @@ def register(app):
     app.add_handler(CQ(server_tools,pattern=r'^ui_server_tools_[0-9]+$'),group=0)
     app.add_handler(CQ(server_settings,pattern=r'^ui_server_settings_[0-9]+$'),group=0)
     app.add_handler(CQ(delete_confirm,pattern=r'^ui_delete_[0-9]+$'),group=0)
+    app.add_handler(CQ(install_permission,pattern=r'^ui_grant_(?:(?:view|revoke)_[0-9]+|confirm_[a-f0-9]{20})$'),group=0)
     app.add_handler(CQ(server_advanced,pattern=r'^ui_server_advanced_[0-9]+$'),group=0)
     app.add_handler(ConversationHandler(
         entry_points=[CQ(invite_start,pattern='^ui_team_invite$')],

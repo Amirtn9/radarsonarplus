@@ -21,7 +21,7 @@ def _registry():
     from agent_traffic import install_schema as agent_traffic_schema
     from enterprise_runtime import install_runtime_schema
     from enterprise_services import install_schema as enterprise_services_schema
-    from monitor_fleet import install_job_schema, install_schema as monitor_fleet_schema
+    from monitor_fleet import install_grant_schema, install_job_schema, install_schema as monitor_fleet_schema
     from pro_store import install_schema as pro_store_schema, install_server_alert_preferences
     from service_monitor import install_schema as service_monitor_schema
     from subscription_health import install_schema as subscription_health_schema, install_scoped_config_identity
@@ -67,6 +67,7 @@ def _registry():
         (25, "financial_event_dates", install_financial_event_dates),
         (26, "scoped_config_identity", install_scoped_config_identity),
         (27, "workspace_plan_entitlement", install_workspace_policy),
+        (28, "agent_install_grants", install_grant_schema),
     )
 
 
