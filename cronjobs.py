@@ -560,10 +560,14 @@ def _heartbeat_candidates(database):
     # Rotate through eligible registered agents even when a subscription is
     # unavailable or the monitor cannot establish a definite result.
     with database.get_connection() as (conn,cur):
-        cur.execute("""INSERT INTO pro_job_cursors(name,last_id) VALUES('quick_heartbeat',0)
+        cur.execute("""INSERT INTO pro_job_cursors(name,last_id,updated_at) VALUES('quick_heartbeat',0,'-infinity')
             ON CONFLICT DO NOTHING""")
-        cur.execute("SELECT last_id FROM pro_job_cursors WHERE name='quick_heartbeat' FOR UPDATE")
-        pos=cur.fetchone()['last_id']
+        cur.execute("UPDATE pro_job_cursors SET updated_at=clock_timestamp() WHERE name='quick_heartbeat' AND updated_at<=clock_timestamp()-INTERVAL '8 seconds' RETURNING last_id")
+        cursor=cur.fetchone()
+        if not cursor:
+            conn.commit()
+            return []
+        pos=cursor['last_id']
         cur.execute("""SELECT s.id,s.owner_id,s.ip,s.port,s.ws_port,s.agent_id,
                 a.xmin::text AS enrollment,clock_timestamp() AS started
             FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip
@@ -571,6 +575,8 @@ def _heartbeat_candidates(database):
             WHERE s.is_active=1 AND a.agent_cert_pem<>'' AND a.agent_token<>''
                 AND s.port BETWEEN 1 AND 65535 AND s.ws_port BETWEEN 1 AND 65535
                 AND sonar_monitor_allowed(s.owner_id,'servers',s.id)
+                AND NOT EXISTS (SELECT 1 FROM sonar_server_sample_leases l
+                    WHERE l.server_id=s.id AND l.expires_at>clock_timestamp())
                 AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
             ORDER BY (s.id>%s) DESC,s.id LIMIT 16""",(pos,))
         rows=cur.fetchall()
@@ -630,9 +636,11 @@ def _store_heartbeat(database,row,signal):
         if not server:
             conn.commit()
             return
-        cur.execute("""SELECT 1 FROM pro_server_monitor_state WHERE server_id=%s
+        cur.execute("""SELECT 1 FROM sonar_server_sample_leases WHERE server_id=%s
+            AND expires_at>clock_timestamp() UNION ALL
+            SELECT 1 FROM pro_server_monitor_state WHERE server_id=%s
             AND owner_id=%s AND last_checked_at>=%s::timestamptz-INTERVAL '2 seconds'""",
-            (sid,owner,row['started']))
+            (sid,sid,owner,row['started']))
         if cur.fetchone():
             conn.commit()
             return
@@ -645,17 +653,25 @@ def _store_heartbeat(database,row,signal):
         store.publish_server_transition(event,owner,sid,server['name'],generation)
 
 
-async def quick_heartbeat_job(context):
+async def quick_heartbeat_job(context, database=None):
     """Bounded reachability checks; never issue SSH commands or write telemetry."""
+    database = db if database is None else database
+    # Leave pool capacity for the panel and other monitoring jobs.
+    capacity=getattr(getattr(database,'pool',None),'maxconn',2)
+    slots=asyncio.Semaphore(max(1,min(4,capacity//2)))
+    async def database_call(fn,*args):
+        async with slots:
+            return await run_sync(fn,*args)
+
     async def inspect_one(row):
         try:
             if row['id'] in _RESOURCE_RUNNING:return
-            allowed,_=await run_sync(db.check_access,row['owner_id'],SUPER_ADMIN_ID)
+            allowed,_=await database_call(database.check_access,row['owner_id'],SUPER_ADMIN_ID)
             if not allowed:return
             signal=await _heartbeat_signal(row)
             if signal is not None:
-                await run_sync(_store_heartbeat,db,row,signal)
+                await database_call(_store_heartbeat,database,row,signal)
         except Exception as exc:
             logger.warning('Heartbeat unavailable server=%s type=%s',row['id'],type(exc).__name__)
-    rows=await run_sync(_heartbeat_candidates,db)
+    rows=await run_sync(_heartbeat_candidates,database)
     await asyncio.gather(*(inspect_one(row) for row in rows))

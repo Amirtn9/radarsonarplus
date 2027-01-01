@@ -1759,6 +1759,7 @@ def test_quick_heartbeat_transitions_and_enrollment_fence(isolated_database,monk
     monkeypatch.setattr(cronjobs,'_heartbeat_signal',sample)
     def tick(value):
         sample.signal=value
+        db.execute("UPDATE pro_job_cursors SET updated_at=NOW()-INTERVAL '10 seconds' WHERE name='quick_heartbeat'")
         db.execute("UPDATE pro_server_monitor_state SET last_checked_at=NOW()-INTERVAL '10 seconds'")
         asyncio.run(cronjobs.quick_heartbeat_job(None))
     tick(False)
@@ -1769,6 +1770,8 @@ def test_quick_heartbeat_transitions_and_enrollment_fence(isolated_database,monk
     tick(True)
     assert db.get_server_by_id(sid)['last_status']=='Online'
     assert [r['event_type'] for r in db.execute('SELECT event_type FROM pro_notification_outbox ORDER BY id',fetch='all')]==['server_down','recovery']
+    assert not cronjobs._heartbeat_candidates(db)
+    db.execute("UPDATE pro_job_cursors SET updated_at=NOW()-INTERVAL '10 seconds' WHERE name='quick_heartbeat'")
     row,=cronjobs._heartbeat_candidates(db)
     db.execute("UPDATE pro_server_monitor_state SET last_checked_at=NOW()-INTERVAL '10 seconds'")
     db.execute("UPDATE agent_nodes SET agent_token='changed' WHERE id=%s",(aid,))
@@ -1797,3 +1800,41 @@ def test_quick_heartbeat_distinguishes_agent_from_host(monkeypatch):
     assert asyncio.run(cronjobs._heartbeat_signal(row)) is None
     ws.return_value={'status':'Online'}
     assert asyncio.run(cronjobs._heartbeat_signal(row)) is True
+
+
+def test_web_heartbeat_rotation_and_full_probe_exclusion(isolated_database,monkeypatch):
+    import asyncio
+    import cronjobs
+    from notification_api import claim_sample
+    from schema_migrations import run_startup_migrations
+    from service_jobs import web_heartbeat_worker
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) SELECT i,'Fixture' FROM generate_series(901,940) i")
+    db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+        SELECT '192.0.2.'||i,22,8080,'fixture','fixture' FROM generate_series(1,40) i""")
+    db.execute("""INSERT INTO servers(owner_id,name,ip,port,ws_port,agent_id)
+        SELECT 900+row_number() OVER(ORDER BY id),'Edge',ip,22,8080,id FROM agent_nodes""")
+    seen=set()
+    stop=asyncio.Event()
+    async def sample(row):
+        seen.add(row['id'])
+        stop.set()
+        return None
+    monkeypatch.setattr(cronjobs,'_heartbeat_signal',sample)
+    asyncio.run(asyncio.wait_for(web_heartbeat_worker(db,stop),5))
+    assert len(seen)==16
+    assert not cronjobs._heartbeat_candidates(db)
+    def advance():
+        db.execute("UPDATE pro_job_cursors SET updated_at=NOW()-INTERVAL '10 seconds' WHERE name='quick_heartbeat'")
+        return cronjobs._heartbeat_candidates(db)
+    for _ in range(2):
+        rows=advance()
+        assert len(rows)==16
+        seen.update(r['id'] for r in rows)
+    assert len(seen)==40
+    row=rows[0]
+    assert claim_sample(db,row['id'])
+    cronjobs._store_heartbeat(db,row,False)
+    assert not db.execute("SELECT 1 FROM pro_server_monitor_state WHERE server_id=%s",(row['id'],),fetch='one')
+    assert row['id'] not in {r['id'] for _ in range(3) for r in advance()}

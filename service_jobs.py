@@ -146,6 +146,19 @@ async def service_check_job(context,db=None):
     finally:_running=False
 
 
+async def web_heartbeat_worker(db,stop):
+    from cronjobs import quick_heartbeat_job
+    while not stop.is_set():
+        started=asyncio.get_running_loop().time()
+        try:
+            await quick_heartbeat_job(None, database=db)
+        except Exception as exc:
+            log.warning("Web heartbeat unavailable: %s",type(exc).__name__)
+        delay=max(1,10-(asyncio.get_running_loop().time()-started))
+        try:await asyncio.wait_for(stop.wait(),timeout=delay)
+        except asyncio.TimeoutError:pass
+
+
 async def web_worker(db,stop,get_token):
     from types import SimpleNamespace
     from bot_emoji import themed_bot

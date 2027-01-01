@@ -391,12 +391,13 @@ async def bootstrap_additive_schemas():
         scheduled_backup_worker, rollout_worker
     )
     app.state.enterprise_stop=asyncio.Event()
-    from service_jobs import web_worker as service_monitor_worker
+    from service_jobs import web_worker as service_monitor_worker, web_heartbeat_worker
     from billing_delivery import worker as billing_message_worker
     from config_probe_jobs import worker as config_probe_worker
     from web_reporting import observation_worker
     from log_purge import worker as log_purge_worker
     app.state.enterprise_tasks=[
+        asyncio.create_task(web_heartbeat_worker(store.db,app.state.enterprise_stop)),
         asyncio.create_task(service_monitor_worker(store.db,app.state.enterprise_stop,get_bot_token)),
         asyncio.create_task(billing_message_worker(store.db,app.state.enterprise_stop,get_bot_token)),
         asyncio.create_task(config_probe_worker(store.db,app.state.enterprise_stop)),
