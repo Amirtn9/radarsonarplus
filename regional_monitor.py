@@ -18,7 +18,7 @@ def install_schema(db):
         conn.commit()
 
 
-async def check_regions(db,item,local_result):
+async def check_regions(db,item,local_result,*,regional=None):
     from settings import SUPER_ADMIN_ID
     from monitor_fleet import available_relay_nodes
     from ws_client import GLOBAL_WS_POOL
@@ -45,7 +45,12 @@ async def check_regions(db,item,local_result):
                     result={'ok':payload['ok'],'latency_ms':latency,'detail':payload['detail'][:180],'diagnostics':diagnostics}
             except Exception:
                 result['detail']='REGION_PROBE_UNAVAILABLE'
-        if region=='ir' and result['ok'] is not None:primary=ProbeResult(result['ok'],result['latency_ms'],result['detail'],result['diagnostics'])
+        if result['ok'] is not None:
+            probe=ProbeResult(result['ok'],result['latency_ms'],result['detail'],result['diagnostics'])
+            if regional is not None:
+                regional[region]=probe
+            if region=='ir':
+                primary=probe
         observations.append({'region':region,'node_id':node['id'] if node else None,**result})
     def persist():
         with db.get_connection() as (conn,cur):
@@ -53,6 +58,7 @@ async def check_regions(db,item,local_result):
                 if result['detail'] in ('DNS temporary failure','DNS name unavailable','DNS resolution failed',
                         'Probe error (gaierror)','Probe timeout','Blocked by address policy'):
                     result['ok']=None
+                    result['latency_ms']=None
                 cur.execute('''INSERT INTO sonar_service_regions(owner_id,service_id,region,node_id,ok,latency_ms,detail,diagnostics)
                    SELECT %s,%s,%s,%s,%s,%s,%s,%s WHERE EXISTS(SELECT 1 FROM pro_services WHERE id=%s AND owner_id=%s AND enabled=TRUE AND updated_at=%s)''',
                    (item['owner_id'],item['id'],result['region'],result['node_id'],result['ok'],result['latency_ms'],result['detail'],Json(result.get('diagnostics') or {}),item['id'],item['owner_id'],item['updated_at']))

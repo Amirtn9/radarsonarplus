@@ -42,6 +42,40 @@ def install_schema(db):
         conn.commit()
 
 
+def _dns_observation(cur,previous,result,region,counts):
+    kind,label={'central':('dns','مرکز'),'ir':('dns_ir','ایران'),'ext':('dns_ext','خارج')}[region]
+    # DNS failures are observations about the resolver path. They
+    # cannot confirm either an outage or recovery of the service.
+    dns_error=not result.ok and result.detail in (
+        'DNS temporary failure','DNS name unavailable','DNS resolution failed','Probe error (gaierror)')
+    unknown=dns_error or result.detail in ('Probe timeout','Blocked by address policy')
+    dns_ok=result.ok or (result.diagnostics or {}).get('dns_resolved') is True
+    fails=min(5,counts[0]+1) if dns_error else 0
+    successes=min(5,counts[1]+1) if dns_ok and not unknown else 0
+    if fails>=previous['failure_threshold'] or successes==previous['recovery_threshold']:
+        if fails:
+            cur.execute("""INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
+                VALUES(%s,'service',%s,%s,%s,'warning')
+                ON CONFLICT(owner_id,resource_type,resource_id,kind) WHERE status<>'resolved'
+                DO NOTHING RETURNING id""",(previous['owner_id'],previous['id'],kind,'اختلال DNS · '+label+' | '+previous['name']))
+            phase='failure'
+            title='⚠️ حل نام دامنه در مسیر پایش ناموفق بود'
+        else:
+            cur.execute("""UPDATE pro_incidents SET status='resolved',updated_at=NOW(),resolved_at=NOW()
+                WHERE owner_id=%s AND resource_type='service' AND resource_id=%s
+                AND kind=%s AND status<>'resolved' RETURNING id""",(previous['owner_id'],previous['id'],kind))
+            phase='recovery'
+            title='✅ حل نام دامنه در مسیر پایش بازیابی شد'
+        incident=cur.fetchone()
+        if incident:
+            ident=incident['id']
+            cur.execute("""INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+                VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING""",
+                (previous['owner_id'],f'dns:{previous["id"]}:{ident}:{phase}',f'service_dns_{phase}',
+                 f'{title}\nمسیر: {label}\nسرویس: {previous["name"]}\nشناسه اختلال: {ident}'))
+    return fails,successes,unknown
+
+
 def transition(status, failures, successes, ok, failure_threshold=2, recovery_threshold=1):
     """Stable state machine: no incident flapping from single transient errors."""
     failures = 0 if ok else min(32767, failures+1)
@@ -111,7 +145,7 @@ class ServiceStore:
         with self.db.get_connection() as (conn,cur):
             cur.execute('''UPDATE pro_services SET name=%s,kind=%s,target=%s,interval_seconds=%s,
               timeout_seconds=%s,failure_threshold=%s,recovery_threshold=%s,expected_status=%s,
-              status=CASE WHEN enabled=TRUE THEN 'pending' ELSE 'paused' END,fail_count=0,success_count=0,dns_failures=0,dns_successes=0,next_check_at=NOW(),updated_at=NOW()
+              status=CASE WHEN enabled=TRUE THEN 'pending' ELSE 'paused' END,fail_count=0,success_count=0,dns_failures=0,dns_successes=0,regional_dns='{}'::jsonb,next_check_at=NOW(),updated_at=NOW()
               WHERE owner_id=%s AND id=%s RETURNING id''',
               (name,kind,target,interval,timeout,failure_threshold,recovery_threshold,expected_status,owner,int(ident)))
             if not cur.fetchone():raise ValueError('Service not found')
@@ -125,7 +159,7 @@ class ServiceStore:
         self.pro.require(actor,owner,write=True)
         with self.db.get_connection() as (conn,cur):
             cur.execute('''UPDATE pro_services SET enabled=%s, status=%s, fail_count=0,
-              success_count=0,dns_failures=0,dns_successes=0,next_check_at=NOW(),updated_at=NOW() WHERE id=%s AND owner_id=%s RETURNING id''',
+              success_count=0,dns_failures=0,dns_successes=0,regional_dns='{}'::jsonb,next_check_at=NOW(),updated_at=NOW() WHERE id=%s AND owner_id=%s RETURNING id''',
               (bool(enabled),'pending' if enabled else 'paused',int(ident),owner))
             if not cur.fetchone(): raise ValueError('Service not found')
             if not enabled:
@@ -174,7 +208,7 @@ class ServiceStore:
             conn.commit()
         return rows
 
-    def record(self,row,result:ProbeResult):
+    def record(self,row,result:ProbeResult,*,regional=None):
         """Only update a row still enabled and owned by the original tenant."""
         with self.db.get_connection() as(conn,cur):
             cur.execute('''SELECT * FROM pro_services WHERE id=%s AND owner_id=%s AND enabled=TRUE
@@ -183,50 +217,35 @@ class ServiceStore:
             if not previous or previous['updated_at'] != row['updated_at']:
                 # A monitor changed while its probe was running: discard stale outcome.
                 conn.commit();return None
-            # DNS failures are observations about the resolver path. They
-            # cannot confirm either an outage or recovery of the service.
-            dns_error=not result.ok and result.detail in (
-                'DNS temporary failure','DNS name unavailable','DNS resolution failed','Probe error (gaierror)')
-            unknown=dns_error or result.detail in ('Probe timeout','Blocked by address policy')
-            dns_ok=result.ok or (result.diagnostics or {}).get('dns_resolved') is True
-            fails=min(5,previous.get('dns_failures',0)+1) if dns_error else 0
-            successes=min(5,previous.get('dns_successes',0)+1) if dns_ok and not unknown else 0
-            if fails>=previous['failure_threshold'] or successes==previous['recovery_threshold']:
-                if fails:
-                    cur.execute("""INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
-                        VALUES(%s,'service',%s,'dns',%s,'warning')
-                        ON CONFLICT(owner_id,resource_type,resource_id,kind) WHERE status<>'resolved'
-                        DO NOTHING RETURNING id""",(row['owner_id'],row['id'],'اختلال DNS | '+previous['name']))
-                    phase='failure'
-                    title='⚠️ حل نام دامنه در مسیر پایش ناموفق بود'
-                else:
-                    cur.execute("""UPDATE pro_incidents SET status='resolved',updated_at=NOW(),resolved_at=NOW()
-                        WHERE owner_id=%s AND resource_type='service' AND resource_id=%s
-                        AND kind='dns' AND status<>'resolved' RETURNING id""",(row['owner_id'],row['id']))
-                    phase='recovery'
-                    title='✅ حل نام دامنه در مسیر پایش بازیابی شد'
-                incident=cur.fetchone()
-                if incident:
-                    ident=incident['id']
-                    cur.execute("""INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
-                        VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING""",
-                        (row['owner_id'],f'dns:{row["id"]}:{ident}:{phase}',f'service_dns_{phase}',
-                         f'{title}\nسرویس: {previous["name"]}\nشناسه اختلال: {ident}'))
+            from psycopg2.extras import Json
+            probes=regional if regional is not None else {'central':result}
+            fails,successes,unknown=_dns_observation(cur,previous,probes['central'],'central',
+                (previous.get('dns_failures',0),previous.get('dns_successes',0)))
+            state=previous.get('regional_dns') or {}
+            for region in ('ir','ext'):
+                if region not in probes:
+                    state.pop(region,None)
+                    continue
+                bad,good,inconclusive=_dns_observation(cur,previous,probes[region],region,state.get(region,(0,0)))
+                state[region]=[bad,good]
+                if region=='ir':
+                    unknown=inconclusive
+            regional_state=Json(state)
             if unknown:
                 cur.execute("""UPDATE pro_services SET fail_count=0,success_count=0,
-                    dns_failures=%s,dns_successes=0,last_checked_at=NOW(),last_latency_ms=NULL,
+                    dns_failures=%s,dns_successes=%s,regional_dns=%s,last_checked_at=NOW(),last_latency_ms=NULL,
                     last_detail=%s,updated_at=NOW(),
                     next_check_at=NOW()+GREATEST(interval_seconds,sonar_min_interval(owner_id))*INTERVAL '1 second'
-                    WHERE id=%s AND owner_id=%s""",(fails,result.detail,row['id'],row['owner_id']))
+                    WHERE id=%s AND owner_id=%s""",(fails,successes,regional_state,result.detail,row['id'],row['owner_id']))
                 conn.commit()
                 return None
             state,fail,success,event=transition(previous['status'],previous['fail_count'],previous['success_count'],
                  result.ok,previous['failure_threshold'],previous['recovery_threshold'])
-            cur.execute('''UPDATE pro_services SET status=%s,fail_count=%s,success_count=%s,dns_failures=0,dns_successes=%s,
+            cur.execute('''UPDATE pro_services SET status=%s,fail_count=%s,success_count=%s,dns_failures=%s,dns_successes=%s,regional_dns=%s,
                 last_checked_at=NOW(),last_latency_ms=%s,last_detail=%s,updated_at=NOW(),
                 next_check_at=NOW()+GREATEST(interval_seconds,sonar_min_interval(owner_id))*INTERVAL '1 second'
                 WHERE id=%s AND owner_id=%s''',
-                (state,fail,success,successes,result.latency_ms,result.detail[:180],row['id'],row['owner_id']))
+                (state,fail,success,fails,successes,regional_state,result.latency_ms,result.detail[:180],row['id'],row['owner_id']))
             cur.execute('''INSERT INTO pro_service_history(owner_id,service_id,ok,latency_ms,detail)
                 VALUES(%s,%s,%s,%s,%s) RETURNING id''',(row['owner_id'],row['id'],result.ok,result.latency_ms,result.detail[:180]))
             history_id=cur.fetchone()['id']

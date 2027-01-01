@@ -105,6 +105,12 @@ def install_icmp_policy(db):
         conn.commit()
 
 
+def install_regional_dns(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("ALTER TABLE pro_services ADD COLUMN IF NOT EXISTS regional_dns JSONB NOT NULL DEFAULT '{}'::jsonb")
+        conn.commit()
+
+
 def install_dns_state(db):
     with db.get_connection() as (conn,cur):
         cur.execute("""ALTER TABLE pro_services

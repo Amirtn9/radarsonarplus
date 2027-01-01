@@ -22,7 +22,7 @@ def _registry():
     from enterprise_runtime import install_runtime_schema
     from enterprise_services import install_schema as enterprise_services_schema
     from monitor_fleet import install_grant_schema, install_job_schema, install_schema as monitor_fleet_schema
-    from pro_store import install_schema as pro_store_schema, install_server_alert_preferences, install_resource_thresholds, install_heartbeat_state, install_path_quality, install_dns_state, install_icmp_policy
+    from pro_store import install_schema as pro_store_schema, install_server_alert_preferences, install_resource_thresholds, install_heartbeat_state, install_path_quality, install_dns_state, install_icmp_policy, install_regional_dns
     from service_monitor import install_schema as service_monitor_schema
     from subscription_health import install_schema as subscription_health_schema, install_scoped_config_identity
     from web_agent_jobs import install_schema as web_agent_jobs_schema
@@ -74,6 +74,7 @@ def _registry():
         (32, "service_dns_state", install_dns_state),
         (33, "icmp_policy", install_icmp_policy),
         (34, "config_speed_state", install_speed_state),
+        (35, "regional_dns", install_regional_dns),
     )
 
 

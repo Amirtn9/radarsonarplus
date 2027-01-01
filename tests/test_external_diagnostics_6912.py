@@ -273,3 +273,15 @@ def test_prefix_origin_validation_and_visibility_are_independent(monkeypatch):
     assert rep._prefix_info(key)['status']=='unavailable'
     visibility['visibility']['v6']['total_ris_peers']=5
     assert 'percent' not in rep._prefix_info(key)
+
+
+def test_ambiguous_origin_cannot_trigger_followup_requests(monkeypatch):
+    data={'prefix':'192.0.2.0/24'}
+    monkeypatch.setattr(rep,'_request',lambda *args:({'status':'ok','data':data},'ok'))
+    monkeypatch.setattr(rep,'lookup_ip',lambda ip:{'providers':[rep._ripestat(ip)]})
+    def forbidden(*args):
+        raise AssertionError('ambiguous origin must not trigger another lookup')
+    monkeypatch.setattr(rep,'_cached',forbidden)
+    for origins in ([12345]*12+[12346],[12345,None],[12345,'²'],[12345,12346]):
+        data['asns']=origins
+        assert 'parsabr' not in rep.lookup_routed_ip('192.0.2.1')

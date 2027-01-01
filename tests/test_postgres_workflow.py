@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 34
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 35
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -2315,3 +2315,41 @@ def test_quality_streak_respects_large_fleet_rotation(isolated_database):
         return db.execute("SELECT path_quality FROM servers",fetch='one')['path_quality']['rtt']
     assert [sample(age) for age in (0,100,150,100,100)]==[1,2,1,2,3]
     assert db.execute("SELECT count(*) n FROM pro_notification_outbox WHERE event_type='quality_high'",fetch='one')['n']==1
+
+
+def test_dns_recovery_requires_same_region(isolated_database,monkeypatch):
+    import asyncio,monitor_fleet,regional_monitor,ws_client
+    from schema_migrations import run_startup_migrations
+    from pro_store import ProStore
+    from service_monitor import ServiceStore
+    from service_probes import ProbeResult
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    store=ServiceStore(ProStore(db))
+    store.create(901,901,'Fixture','http','https://fixture.invalid')
+    nodes=[dict(location_type=r,ip=f'192.0.2.{i}',id=i,ws_port=8080) for i,r in enumerate(('ir','ext'),1)]
+    monkeypatch.setattr(monitor_fleet,'available_relay_nodes',lambda *a,**k:nodes)
+    monkeypatch.setattr(db,'get_agent_transport',lambda *a:('fixture','fixture'))
+    failing={'192.0.2.1','192.0.2.2'}
+    async def request(ip,*a,**k):
+        if ip in failing:
+            return dict(ok=False,latency_ms=12,detail='DNS temporary failure',diagnostics={'dns_resolved':False})
+        return dict(ok=True,latency_ms=20,detail='HTTP 200')
+    monkeypatch.setattr(ws_client.GLOBAL_WS_POOL,'request',request)
+    def tick():
+        item=db.execute('SELECT * FROM pro_services',fetch='one')
+        probes={'central':ProbeResult(True,20,'HTTP 200')}
+        result=asyncio.run(regional_monitor.check_regions(db,item,probes['central'],regional=probes))
+        store.record(item,result,regional=probes)
+        return {r['kind'] for r in db.execute("SELECT kind FROM pro_incidents WHERE status='open'",fetch='all')}
+    assert not tick()
+    assert tick()=={'dns_ir','dns_ext'}
+    iran=nodes.pop(0)
+    failing.clear()
+    assert tick()=={'dns_ir'}
+    assert db.execute('SELECT status FROM pro_services',fetch='one')['status']=='up'
+    nodes.append(iran)
+    assert not tick()
+    assert db.execute('SELECT count(*) n FROM pro_notification_outbox',fetch='one')['n']==4
+    assert not db.execute('SELECT 1 FROM sonar_service_regions WHERE ok IS NULL AND latency_ms IS NOT NULL',fetch='one')

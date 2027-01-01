@@ -270,16 +270,17 @@ def _ripestat(ip):
     data=_dict(raw.get('data'))
     prefix=data.get('prefix');asns=data.get('asns')
     try:
-        valid=ipaddress.ip_address(ip) in ipaddress.ip_network(prefix,strict=True)
+        valid=isinstance(prefix,str) and '/' in prefix and ipaddress.ip_address(ip) in ipaddress.ip_network(prefix,strict=True)
     except (ValueError,TypeError):valid=False
     if raw.get('status')!='ok' or not valid or not isinstance(asns,list):
         result['status']='partial';return result
     values=[]
     for value in asns[:12]:
-        if type(value) in (str,int) and str(value).isdigit() and len(str(value))<=10 and 0<int(value)<=4294967295:
+        if type(value) in (str,int) and str(value).isascii() and str(value).isdigit() and len(str(value))<=10 and 0<int(value)<=4294967295:
             values.append('AS'+str(int(value)))
     result['network']={'range':str(prefix),'asn':', '.join(dict.fromkeys(values)) or None}
-    if not values:result['status']='partial'
+    # Never infer a single origin from a truncated or partially parsed list.
+    if not values or len(values)!=len(asns):result['status']='partial'
     return result
 
 

@@ -143,8 +143,9 @@ async def service_check_job(context,db=None):
                     except asyncio.TimeoutError:
                         result=ProbeResult(False,None,'Probe timeout')
                     from regional_monitor import check_regions
-                    result=await check_regions(store.db,item,result)
-                    await asyncio.to_thread(store.record,item,result)
+                    regional={'central':result}
+                    result=await check_regions(store.db,item,result,regional=regional)
+                    await asyncio.to_thread(store.record,item,result,regional=regional)
                 except Exception:
                     log.exception('Uptime job failed id=%s',item.get('id'))
         await asyncio.gather(*(process(row) for row in due),return_exceptions=True)
