@@ -549,7 +549,8 @@ def _heartbeat_candidates(database):
             return []
         pos=cursor['last_id']
         cur.execute("""SELECT s.id,s.owner_id,s.ip,s.port,s.ws_port,s.agent_id,
-                a.xmin::text AS enrollment,clock_timestamp() AS started
+                a.xmin::text AS enrollment,clock_timestamp() AS started,
+                COUNT(*) OVER () AS fleet_size
             FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip
                 AND a.ssh_port=s.port AND a.ws_port=s.ws_port
             WHERE s.is_active=1 AND a.agent_cert_pem<>'' AND a.agent_token<>''
@@ -640,12 +641,16 @@ def _store_heartbeat(database,row,signal):
         if signal is None and not row.get('ssh_reachable'):
             conn.commit()
             return
+        # One round takes ceil(eligible / 16) ten-second ticks. Allow
+        # scheduling jitter but never bridge a long monitoring interruption.
+        rounds=(row.get('fleet_size',1)+15)//16
+        agent_window=max(45,min(300,10*rounds+15))
         cur.execute("""UPDATE servers SET quick_agent_at=%s,quick_agent_ref=agent_id,
             quick_agent_failures=CASE WHEN %s THEN 0
-                WHEN quick_agent_ref=agent_id AND quick_agent_at>NOW()-INTERVAL '45 seconds'
+                WHEN quick_agent_ref=agent_id AND quick_agent_at>NOW()-%s*INTERVAL '1 second'
                 THEN LEAST(3,quick_agent_failures+1) ELSE 1 END
             WHERE id=%s AND (quick_agent_at IS NULL OR quick_agent_at<%s-INTERVAL '2 seconds')
-            RETURNING quick_agent_failures""",(row['started'],signal is not None,sid,row['started']))
+            RETURNING quick_agent_failures""",(row['started'],signal is not None,agent_window,sid,row['started']))
         updated=cur.fetchone()
         if not updated:
             conn.commit()

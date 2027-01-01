@@ -515,6 +515,19 @@ class ProStore:
                 message = f'✅ اتصال سرور دوباره برقرار شد\n{server_label}'
             observed=previous.get('observed_at')
             if observed:
+                # Count confirmed incidents only, never consecutive failed checks.
+                cur.execute("""SELECT count(*) AS total FROM pro_incidents
+                    WHERE owner_id=%s AND resource_type='server' AND resource_id=%s
+                    AND kind='server_down' AND opened_at BETWEEN %s-INTERVAL '15 minutes' AND %s""",
+                    (owner,sid,observed,observed))
+                recent=cur.fetchone()['total']
+                if recent>=3:
+                    message+=f'\n🔁 ارتباط ناپایدار | {recent} قطعی تأییدشده در ۱۵ دقیقهٔ اخیر'
+                    if event=='failure':
+                        cur.execute("""UPDATE pro_incidents SET title=%s
+                            WHERE owner_id=%s AND resource_type='server' AND resource_id=%s
+                            AND kind='server_down' AND status<>'resolved'""",
+                            (f'ارتباط ناپایدار | {recent} قطعی در ۱۵ دقیقه | {server_label}',owner,sid))
                 from zoneinfo import ZoneInfo
                 stamp=observed.astimezone(ZoneInfo('Asia/Tehran')).strftime('%Y-%m-%d %H:%M:%S')
                 incident_generation=generation if event=='failure' else generation-1

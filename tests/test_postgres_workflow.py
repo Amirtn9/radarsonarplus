@@ -2076,3 +2076,52 @@ def test_path_quality_hysteresis_and_missing_data(isolated_database):
     assert events()==['quality_high','quality_recovery','quality_high']
     assert db.execute("SELECT kind FROM pro_incidents WHERE status='open'",fetch='one')['kind']=='quality_response'
     assert db.get_server_by_id(sid)['last_status']=='Online'
+
+
+def test_flapping_counts_confirmed_outages_without_duplicate_notifications(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from pro_store import ProStore
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    db.execute("""INSERT INTO servers(id,owner_id,name,ip) VALUES
+        (1,901,'A','192.0.2.1'),(2,901,'B','192.0.2.2')""")
+    pro=ProStore(db)
+    def cycle(sid):
+        for signal in (False,None,False,False,False,True,True):
+            pro.record_server_observation(901,sid,signal,2,'Fixture')
+    cycle(2)
+    cycle(1)
+    db.execute("UPDATE pro_incidents SET opened_at=NOW()-INTERVAL '16 minutes' WHERE resource_id=1")
+    for _ in range(3):
+        cycle(1)
+    rows=db.execute('SELECT message FROM pro_notification_outbox ORDER BY id',fetch='all')
+    assert len(rows)==10
+    assert all('ارتباط ناپایدار' not in r['message'] for r in rows[:-2])
+    assert all('3 قطعی تأییدشده' in r['message'] for r in rows[-2:])
+    assert db.execute("SELECT count(*) n FROM pro_incidents WHERE title LIKE 'ارتباط ناپایدار%%'",fetch='one')['n']==1
+
+
+def test_large_fleet_rotation_does_not_expire_agent_failures(isolated_database):
+    import cronjobs
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) SELECT i,'Fixture' FROM generate_series(901,996) i")
+    db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+        SELECT '192.0.2.'||i,22,8080,'fixture','fixture' FROM generate_series(1,96) i""")
+    db.execute("""INSERT INTO servers(owner_id,name,ip,port,ws_port,agent_id)
+        SELECT 900+row_number() OVER(ORDER BY id),'Edge',ip,22,8080,id FROM agent_nodes""")
+    for turn in range(3):
+        seen=set()
+        for _ in range(6):
+            db.execute("UPDATE pro_job_cursors SET updated_at=NOW()-INTERVAL '10 seconds' WHERE name='quick_heartbeat'")
+            rows=cronjobs._heartbeat_candidates(db)
+            assert len(rows)==16
+            for row in rows:
+                seen.add(row['id'])
+                row['ssh_reachable']=True
+                cronjobs._store_heartbeat(db,row,None)
+        assert len(seen)==96
+        assert db.execute("SELECT count(*) n FROM pro_notification_outbox WHERE event_type='agent_down'",fetch='one')['n']==(96 if turn==2 else 0)
+        db.execute("UPDATE servers SET quick_agent_at=quick_agent_at-INTERVAL '60 seconds'")
