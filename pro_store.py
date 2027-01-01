@@ -85,6 +85,16 @@ def install_schema(db=None):
         conn.commit()
 
 
+def install_heartbeat_state(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("""ALTER TABLE servers
+            ADD COLUMN IF NOT EXISTS quick_resource_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS quick_agent_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS quick_agent_failures SMALLINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS quick_agent_ref BIGINT""")
+        conn.commit()
+
+
 def install_resource_thresholds(db):
     with db.get_connection() as (conn,cur):
         cur.execute("ALTER TABLE servers ADD COLUMN IF NOT EXISTS resource_thresholds JSONB")
@@ -286,6 +296,38 @@ class ProStore:
             conn.commit()
         self.publish_server_transition(event,owner,sid,name,generation)
         return event,count
+
+    @staticmethod
+    def record_agent_path(cur,owner,sid,name,healthy,notify):
+        """Track an enrolled Agent path independently from host availability."""
+        from logging_config import redact
+        label=' '.join(redact(str(name)).split())[:120]
+        if healthy:
+            cur.execute("""UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),updated_at=NOW()
+                WHERE owner_id=%s AND resource_type='server' AND resource_id=%s
+                AND kind='agent_path' AND status<>'resolved' RETURNING id,
+                EXTRACT(EPOCH FROM NOW()-opened_at)::bigint AS elapsed""",(owner,sid))
+            row=cur.fetchone()
+            if not row:
+                return
+            phase='recovery'
+            message=f"✅ ارتباط با Agent پس از {row['elapsed']} ثانیه برقرار شد."
+        else:
+            cur.execute("""INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
+                VALUES(%s,'server',%s,'agent_path',%s,'warning')
+                ON CONFLICT(owner_id,resource_type,resource_id,kind) WHERE status<>'resolved'
+                DO NOTHING RETURNING id""",(owner,sid,f'اختلال ارتباط با Agent در {label}'))
+            row=cur.fetchone()
+            if not row:
+                return
+            phase='down'
+            message='⚠️ ارتباط با Agent در سه بررسی برقرار نشد. پورت SSH پاسخ می‌دهد.'
+        if notify:
+            ident=row['id']
+            cur.execute("""INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+                VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING""",
+                (owner,f'agent:{sid}:{ident}:{phase}','agent_'+phase,
+                 f'{message}\nسرور: {label} (#{sid})\nشناسه اختلال: {ident}'))
 
     @staticmethod
     def record_resource_alerts(cur,owner,sid,name,stats,overrides=None):

@@ -952,6 +952,9 @@ class Database:
                 conn.commit()
                 return False
             if online:
+                if agent_ok:
+                    cur.execute("UPDATE servers SET quick_agent_failures=0 WHERE id=%s AND quick_agent_failures>0",(sid,))
+                    store.record_agent_path(cur,owner,sid,changed['name'],True,changed['notify'])
                 if changed['resources_enabled']:
                     store.record_resource_alerts(cur,owner,sid,changed['name'],stats,changed['resource_thresholds'])
                 from psycopg2.extras import Json

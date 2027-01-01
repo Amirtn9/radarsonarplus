@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 29
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 30
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -1759,6 +1759,7 @@ def test_quick_heartbeat_transitions_and_enrollment_fence(isolated_database,monk
     monkeypatch.setattr(cronjobs,'_heartbeat_signal',sample)
     def tick(value):
         sample.signal=value
+        db.execute("UPDATE servers SET quick_agent_at=NOW()-INTERVAL '10 seconds'")
         db.execute("UPDATE pro_job_cursors SET updated_at=NOW()-INTERVAL '10 seconds' WHERE name='quick_heartbeat'")
         db.execute("UPDATE pro_server_monitor_state SET last_checked_at=NOW()-INTERVAL '10 seconds'")
         asyncio.run(cronjobs.quick_heartbeat_job(None))
@@ -1982,3 +1983,45 @@ def test_server_thresholds_isolated_and_inherited(isolated_database):
         assert db.persist_server_observation(servers[0],stats)
         assert db.execute("SELECT status FROM pro_incidents WHERE kind='resource_cpu'",fetch='one')['status']=='resolved'
         assert db.execute("SELECT count(*) n FROM pro_audit WHERE event='server.thresholds'",fetch='one')['n']==2
+
+
+def test_quick_agent_path_and_resource_events(isolated_database):
+    import cronjobs
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    aid=db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+        VALUES('192.0.2.1',22,8080,'fixture','fixture') RETURNING id""",fetch='one')['id']
+    srv=db.execute("""INSERT INTO servers(owner_id,name,ip,port,ws_port,agent_id,last_status)
+        VALUES(901,'Edge','192.0.2.1',22,8080,%s,'Online') RETURNING *""",(aid,),fetch='one')
+    def tick(signal,seconds=10,**resources):
+        db.execute("""UPDATE servers SET quick_agent_at=quick_agent_at-%s*INTERVAL '1 second',
+            quick_resource_at=quick_resource_at-%s*INTERVAL '1 second'""",(seconds,seconds))
+        db.execute("UPDATE pro_job_cursors SET updated_at=NOW()-INTERVAL '10 seconds'")
+        db.execute("UPDATE pro_server_monitor_state SET last_checked_at=NOW()-INTERVAL '10 seconds'")
+        row,=cronjobs._heartbeat_candidates(db)
+        row.update(ssh_reachable=signal is None,resources=resources)
+        cronjobs._store_heartbeat(db,row,signal)
+    def events():
+        return [r['event_type'] for r in db.execute('SELECT event_type FROM pro_notification_outbox ORDER BY id',fetch='all')]
+    tick(None)
+    tick(None)
+    tick(None,60)
+    tick(None)
+    assert not events()
+    tick(None)
+    tick(None)
+    assert events()==['agent_down']
+    assert db.get_server_by_id(srv['id'])['last_status']=='Online'
+    tick(True,cpu=98)
+    tick(True,cpu=20)
+    assert events()==['agent_down','agent_recovery','resource_open']
+    tick(True,cpu=20)
+    assert events()[-1]=='resource_recovery'
+    tick(None)
+    tick(None)
+    tick(None)
+    assert db.persist_server_observation(srv,dict(status='Online',transport='wss',agent_status='Online'))
+    assert events()[-2:]==['agent_down','agent_recovery']
+    assert not db.execute("SELECT id FROM pro_incidents WHERE status<>'resolved'",fetch='one')

@@ -570,6 +570,8 @@ async def _heartbeat_signal(row,slots=None):
     """Only concurrent loss of both registered paths can count toward outage."""
     import ipaddress
     import errno
+    row.pop('ssh_reachable',None)
+    row.pop('resources',None)
     address=ipaddress.ip_address(row['ip'])
     if not address.is_global or address.is_multicast or address.is_reserved:
         return None
@@ -582,6 +584,8 @@ async def _heartbeat_signal(row,slots=None):
     if not isinstance(result,dict):
         return None
     if result.get('status')=='Online' and not result.get('error'):
+        row['resources']={k:result[k] for k in ('cpu','ram','disk')
+                          if type(result.get(k)) in (int,float) and 0<=result[k]<=100}
         return True
     error=str(result.get('error',''))
     if error!='timeout' and not error.startswith('os_error:'):
@@ -593,6 +597,7 @@ async def _heartbeat_signal(row,slots=None):
     except OSError as exc:
         return False if exc.errno in (errno.ETIMEDOUT,errno.ECONNREFUSED,errno.EHOSTUNREACH) else None
     writer.close()
+    row['ssh_reachable']=True
     # An open SSH socket alone cannot confirm recovery.
     return None
 
@@ -603,7 +608,9 @@ def _store_heartbeat(database,row,signal):
     store=ProStore(database)
     sid,owner=row['id'],row['owner_id']
     with database.get_connection() as (conn,cur):
-        cur.execute("""SELECT s.name,(s.maintenance_until IS NULL OR s.maintenance_until<=NOW())
+        cur.execute("""SELECT s.name,s.resource_thresholds,
+                (s.maintenance_until IS NULL OR s.maintenance_until<=NOW()) AS resources_enabled,
+                (s.maintenance_until IS NULL OR s.maintenance_until<=NOW())
                 AND COALESCE((SELECT value FROM settings WHERE owner_id=s.owner_id
                 AND key='down_alert_enabled'),'1')='1' AS notify
             FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip
@@ -623,6 +630,34 @@ def _store_heartbeat(database,row,signal):
             AND owner_id=%s AND last_checked_at>=%s::timestamptz-INTERVAL '2 seconds'""",
             (sid,sid,owner,row['started']))
         if cur.fetchone():
+            conn.commit()
+            return
+        # An open port alone does not establish host recovery. Record only
+        # the Agent path and keep any confirmed host outage open.
+        if signal is None and not row.get('ssh_reachable'):
+            conn.commit()
+            return
+        cur.execute("""UPDATE servers SET quick_agent_at=%s,quick_agent_ref=agent_id,
+            quick_agent_failures=CASE WHEN %s THEN 0
+                WHEN quick_agent_ref=agent_id AND quick_agent_at>NOW()-INTERVAL '45 seconds'
+                THEN LEAST(3,quick_agent_failures+1) ELSE 1 END
+            WHERE id=%s AND (quick_agent_at IS NULL OR quick_agent_at<%s-INTERVAL '2 seconds')
+            RETURNING quick_agent_failures""",(row['started'],signal is not None,sid,row['started']))
+        updated=cur.fetchone()
+        if not updated:
+            conn.commit()
+            return
+        if signal is True or (signal is None and updated['quick_agent_failures']==3):
+            store.record_agent_path(cur,owner,sid,server['name'],signal is True,server['notify'])
+        if signal is True and row.get('resources') and server['resources_enabled']:
+            cur.execute("""UPDATE servers SET quick_resource_at=NOW()
+                WHERE id=%s AND COALESCE(GREATEST(quick_resource_at,last_checked_at),
+                    '-infinity'::timestamptz)<NOW()-INTERVAL '18 seconds'""",(sid,))
+            if cur.rowcount:
+                store.record_resource_alerts(cur,owner,sid,server['name'],row['resources'],server['resource_thresholds'])
+        if signal is None:
+            cur.execute("""UPDATE pro_server_monitor_state SET consecutive_failures=0
+                WHERE owner_id=%s AND server_id=%s AND last_status<>'down'""",(owner,sid))
             conn.commit()
             return
         event,_,generation=store.record_server_transition(cur,owner,sid,signal,DOWN_RETRY_LIMIT,
@@ -650,7 +685,7 @@ async def quick_heartbeat_job(context, database=None):
             allowed,_=await database_call(database.check_access,row['owner_id'],SUPER_ADMIN_ID)
             if not allowed:return
             signal=await _heartbeat_signal(row,slots)
-            if signal is not None:
+            if signal is not None or row.get('ssh_reachable'):
                 await database_call(_store_heartbeat,database,row,signal)
         except Exception as exc:
             logger.warning('Heartbeat unavailable server=%s type=%s',row['id'],type(exc).__name__)
