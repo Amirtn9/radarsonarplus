@@ -116,9 +116,9 @@ def router(store,actor,guarded,get_origin):
                 if not row:raise HTTPException(status_code=401,detail='Agent authentication failed')
                 cur.execute('SELECT 1 FROM users WHERE user_id=%s AND is_banned<>0',(row['owner_id'],))
                 if cur.fetchone():raise HTTPException(status_code=403,detail='Owner account inactive')
-                cur.execute('''SELECT 1 FROM sonar_subscriptions s WHERE user_id=%s AND
+                cur.execute('''SELECT 1 FROM sonar_workspace_subscription(%s) s WHERE
                     (status<>'active' OR (expires_at IS NOT NULL AND expires_at<=NOW()) OR snapshot->'features'->>'agents'='false' OR
-                     (SELECT COUNT(*) FROM servers WHERE owner_id=s.user_id AND agent_id IS NOT NULL)+(SELECT COUNT(*) FROM sonar_hosting_agents WHERE owner_id=s.user_id AND revoked_at IS NULL AND id<=%s)>COALESCE((s.overrides->>'agents')::BIGINT,(s.snapshot->'limits'->>'agents')::BIGINT,0))''',(row['owner_id'],row['id']))
+                     (SELECT COUNT(*) FROM servers WHERE owner_id=%s AND agent_id IS NOT NULL)+(SELECT COUNT(*) FROM sonar_hosting_agents WHERE owner_id=%s AND revoked_at IS NULL AND id<=%s)>COALESCE((s.overrides->>'agents')::BIGINT,(s.snapshot->'limits'->>'agents')::BIGINT,0))''',(row['owner_id'],row['owner_id'],row['owner_id'],row['id']))
                 if cur.fetchone():raise HTTPException(status_code=403,detail='Monitoring subscription inactive')
                 cur.execute("UPDATE sonar_hosting_agents SET last_seen_at=NOW() WHERE id=%s AND (last_seen_at IS NULL OR last_seen_at<NOW()-INTERVAL '15 seconds') RETURNING id",(row['id'],))
                 if not cur.fetchone():raise HTTPException(status_code=429,detail='Report interval too short')

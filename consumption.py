@@ -35,8 +35,12 @@ def install_schema(db):
 
 
 def _limits(cur,owner):
-    cur.execute('SELECT snapshot,status,expires_at FROM sonar_subscriptions WHERE user_id=%s',(owner,))
+    cur.execute('SELECT snapshot,status,expires_at FROM sonar_workspace_subscription(%s)',(owner,))
     sub=cur.fetchone()
+    if sub:
+        from datetime import datetime,timezone
+        if sub['status']!='active' or sub['expires_at'] and sub['expires_at']<=datetime.now(timezone.utc):
+            raise UserError('اشتراک فعال فضای کاری لازم است')
     return sub['snapshot'].get('consumption',{}) if sub else {}
 
 

@@ -76,6 +76,8 @@ def install_modules(monkeypatch, events):
         module(name, **{fn: lambda db, name=name: events.append(name)})
     module("subscription_health", install_schema=lambda db: events.append("subscription_health"),
            install_scoped_config_identity=lambda db: events.append("scoped_config_identity"))
+    module("quota_policy", install_schema=lambda db: events.append("quota_policy"),
+           install_workspace_policy=lambda db: events.append("workspace_plan_entitlement"))
     module("config_alerts", install_schema=lambda db: events.append("config_alerts"),
            install_observation_reliability=lambda db: events.append("config_observation_reliability"))
     module("billing", install_schema=lambda db: events.append("billing"),
@@ -105,13 +107,13 @@ def test_bot_and_web_share_one_versioned_migration_ledger(monkeypatch):
         "pro_store", "enterprise_services", "enterprise_runtime",
         "subscription_health", "web_login", "monitor_fleet",
         "monitor_fleet_jobs", "agent_traffic", "service_monitor", "web_agent_jobs", "config_alerts", "log_management", "log_reliability", "web_login_security", "billing", "independent_quotas", "account_controls", "product_workflows", "web_session_columns", "operational_history", "config_catalog", "server_alert_preferences",
-        "config_observation_reliability", "financial_event_dates", "scoped_config_identity",
+        "config_observation_reliability", "financial_event_dates", "scoped_config_identity", "workspace_plan_entitlement",
     ]
     assert second == []
     assert events.count("recover_jobs") == 2
-    assert len([event for event in events if event != "recover_jobs"]) == 25
+    assert len([event for event in events if event != "recover_jobs"]) == 26
     assert db.applied[1] == "core_schema"
-    assert len(db.applied) == 26
+    assert len(db.applied) == 27
     assert db.locked is False
     assert any("pg_advisory_lock" in sql for sql, _ in db.sql)
     assert any("pg_advisory_unlock" in sql for sql, _ in db.sql)

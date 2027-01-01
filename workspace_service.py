@@ -134,6 +134,18 @@ class WorkspaceService:
             # A later failure rolls back both membership and resource migration.
             cur.execute('INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(%s,%s) ON CONFLICT(member_id) DO NOTHING',(root,root))
             cur.execute('INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(%s,%s)',(actor,root))
+            cur.execute("SELECT to_regprocedure('sonar_workspace_subscription(bigint)') AS relation")
+            if (cur.fetchone() or {}).get('relation'):
+                cur.execute("""SELECT status,expires_at,
+                    COALESCE((overrides->>'team')::BIGINT,(snapshot->'limits'->>'team')::BIGINT,0) AS capacity,
+                    sonar_workspace_member_count(%s) AS members
+                    FROM sonar_workspace_subscription(%s)""",(root,root))
+                entitlement=cur.fetchone()
+                if entitlement and (entitlement['status']!='active' or (
+                    entitlement['expires_at'] and entitlement['expires_at']<=datetime.now(entitlement['expires_at'].tzinfo))):
+                    raise WorkspaceError('فضای کاری به اشتراک فعال نیاز دارد.')
+                if entitlement and entitlement['members']>entitlement['capacity']:
+                    raise WorkspaceError('ظرفیت اعضای بالاترین پلن فعال تیم تکمیل شده است.')
             # Rename clashing names to preserve both physical servers and groups.
             for table in ('groups','servers'):
                 cur.execute(f'SELECT id,name FROM {table} WHERE owner_id=%s ORDER BY id FOR UPDATE',(actor,))
@@ -205,6 +217,17 @@ class WorkspaceService:
                 cur.execute('''UPDATE config_alert_settings SET owner_id=%s WHERE owner_id=%s
                     AND NOT EXISTS(SELECT 1 FROM config_alert_settings WHERE owner_id=%s)''',(root,actor,root))
                 cur.execute('DELETE FROM config_alert_settings WHERE owner_id=%s',(actor,))
+            # Keep today's technical consumption accounted for across the merge.
+            cur.execute("SELECT to_regclass('public.sonar_daily_usage') AS relation")
+            if cur.fetchone()['relation']:
+                cur.execute('''INSERT INTO sonar_daily_usage(owner_id,kind,period,used)
+                    SELECT %s,kind,period,used FROM sonar_daily_usage WHERE owner_id=%s
+                    ON CONFLICT(owner_id,kind,period) DO UPDATE SET used=sonar_daily_usage.used+EXCLUDED.used''',(root,actor))
+                cur.execute('DELETE FROM sonar_daily_usage WHERE owner_id=%s',(actor,))
+                cur.execute('''INSERT INTO sonar_consumption_events(owner_id,kind,period,event_key)
+                    SELECT %s,kind,period,event_key FROM sonar_consumption_events WHERE owner_id=%s
+                    ON CONFLICT DO NOTHING''',(root,actor))
+                cur.execute('DELETE FROM sonar_consumption_events WHERE owner_id=%s',(actor,))
             cur.execute("UPDATE sonar_workspace_requests SET state='accepted',decided_at=NOW() WHERE id=%s",(request_id,))
             # Old outgoing requests from newly joined user cannot remain actionable.
             cur.execute("UPDATE sonar_workspace_requests SET state='expired' WHERE state='pending' AND (requester=%s OR target=%s)",(actor,actor))

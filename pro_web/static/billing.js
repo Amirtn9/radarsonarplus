@@ -22,12 +22,16 @@
  async function reason(){const value=await window.SonarUI.ask('دلیل این تغییر را وارد کنید:');if(value===null)throw Error('عملیات لغو شد');if(value.trim().length<3)throw Error('دلیل حداقل سه‌حرفی لازم است');return value.trim();}
  async function loadCustomer(host){
   host.replaceChildren();const account=await api('/account'),plans=await api('/plans'),destinations=await api('/destinations');
-  const summary=section(host,'اشتراک خدمات پایش'),sub=account.subscription;
+  const summary=section(host,'اشتراک خدمات پایش'),sub=account.subscription,shared=account.workspace_entitlement;
   summary.append(el('p',sub?`${sub.snapshot.name} · ${labels[sub.effective_status]||sub.effective_status} · اعتبار تا ${sub.expires_at?new Date(sub.expires_at).toLocaleString('fa-IR'):'بدون انقضا'}`:'حساب با تنظیمات قبلی؛ مدیر می‌تواند پلن جدید اختصاص دهد.'));
-  if(sub?.snapshot?.policy)summary.append(el('p',`حداقل فاصله پایش ${sub.snapshot.policy.min_interval_seconds} ثانیه · نگهداری تاریخچه ${sub.snapshot.policy.retention_days} روز`));
-  if(sub?.snapshot?.consumption){const titles={config_tests_daily:'تست روزانه',config_tests_concurrent:'تست هم‌زمان',api_daily:'API روزانه',reports_daily:'گزارش روزانه',notifications_daily:'رویداد اعلان روزانه',operations_daily:'عملیات روزانه'};const used=Object.fromEntries((account.consumption||[]).map(x=>[x.kind,x.used]));for(const [k,value]of Object.entries(sub.snapshot.consumption))summary.append(el('p',`${titles[k]}: ${used[k]||0} از ${value}`));}
+  if(shared)summary.append(el('strong',`پلن مشترک تیم: ${shared.name} · ${labels[shared.status]||shared.status}`));
+  const policy=shared?.policy||sub?.snapshot?.policy;
+  if(policy)summary.append(el('p',`حداقل فاصله پایش ${policy.min_interval_seconds} ثانیه`));
+  if(sub?.snapshot?.policy)summary.append(el('p',`${shared?'سیاست نگهداری تاریخچه حساب شخصی':'نگهداری تاریخچه'}: ${sub.snapshot.policy.retention_days} روز`));
+  const consumptionLimits=shared?.consumption_limits||sub?.snapshot?.consumption;
+  if(consumptionLimits){const titles={config_tests_daily:'تست روزانه',config_tests_concurrent:'تست هم‌زمان',api_daily:'API روزانه',reports_daily:'گزارش روزانه',notifications_daily:'رویداد اعلان روزانه',operations_daily:'عملیات روزانه'};const used=Object.fromEntries(((shared?.consumption||account.consumption)||[]).map(x=>[x.kind,x.used]));for(const [k,value]of Object.entries(consumptionLimits))summary.append(el('p',`${titles[k]}: ${used[k]||0} از ${value}`));}
   summary.append(el('strong','موجودی کیف پول: '+money(account.user.wallet_balance)));
-  const usage=el('div',null,'billing-grid');for(const [name,title] of Object.entries(resources))usage.append(row(title,`${account.usage[name]||0} از ${sub?.limits?.[name]??'ظرفیت قبلی'}`));summary.append(usage);
+  const usage=el('div',null,'billing-grid');for(const [name,title] of Object.entries(resources))usage.append(row(title,`${(shared?.usage||account.usage)[name]||0} از ${(shared?.limits||sub?.limits)?.[name]??'ظرفیت قبلی'}`));summary.append(usage);
   const catalog=section(host,'انتخاب و تمدید پلن');
   for(const plan of plans){const card=row(plan.name,`${money(plan.price)} · ${plan.days} روز · ${plan.description||''}${plan.legacy_terms?' · شرایط محفوظ اشتراک قبلی':''}`);const detail=el('p',Object.entries(resources).map(([k,v])=>`${v}: ${plan.limits[k]}`).join(' | '));card.firstChild.append(detail);
    card.append(button('انتخاب پلن',()=>checkoutForm(host,plan,destinations),'primary'));catalog.append(card);}

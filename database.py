@@ -410,15 +410,17 @@ class Database:
         return WorkspaceService(self).members(user_id)
 
     def workspace_server_limit(self, user_id):
-        """Commercial workspaces use the owner's effective, independent quota."""
+        """Use one active workspace plan, never the sum of member capacities."""
         from billing import Billing
         owner = self.workspace_owner(user_id)
-        subscription = Billing(self).subscription(owner)
+        subscription = Billing(self).workspace_subscription(owner)
         if subscription:
             return max(0, int(subscription['limits']['servers']))
-        # Preserve quota pooling only for legacy workspaces without a plan.
+        # Legacy capacity is selected from one active account as well.
         ids = self.workspace_members(owner)
-        row = self.execute('SELECT COALESCE(SUM(server_limit),0) AS total FROM users WHERE user_id=ANY(%s)',
+        row = self.execute('''SELECT COALESCE(MAX(server_limit),0) AS total FROM users
+                              WHERE user_id=ANY(%s) AND is_banned=0 AND NOT subscription_date_invalid
+                              AND (subscription_unlimited OR subscription_expires_at>NOW())''',
                            (ids,),fetch='one')
         return max(0,int(row['total'] or 0))
 
@@ -445,7 +447,7 @@ class Database:
         exists=self.execute("SELECT to_regclass('public.sonar_subscriptions') AS relation",fetch='one')
         if exists and exists['relation']:
             from billing import Billing
-            sub=Billing(self).subscription(user_id)
+            sub=Billing(self).workspace_subscription(user_id)
             if sub:
                 return (sub['effective_status']=='active', 'اشتراک '+sub['effective_status'])
         if 'subscription_date_invalid' in user:
@@ -547,6 +549,13 @@ class Database:
         if not user['is_banned']:
             shared=self.legacy_workspace_premium(user_id)
             if shared:result['plan_type']=max(int(user['plan_type'] or 0),shared)
+            from billing import Billing
+            commercial=Billing(self).workspace_subscription(user_id)
+            if commercial:
+                sponsor=self.get_user(commercial['user_id'])
+                result['plan_type']=(max(int((sponsor or {}).get('plan_type') or 0),
+                    int(int(commercial['snapshot'].get('price') or 0)>0))
+                    if commercial['effective_status']=='active' else 0)
         return result
 
     def add_or_update_user(self, user_id, full_name=None, invited_by=0, days=None):

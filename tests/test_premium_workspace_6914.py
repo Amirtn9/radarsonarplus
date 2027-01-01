@@ -69,7 +69,7 @@ class PremiumNavigationTests(TestCase):
         subscription=Mock(return_value={'limits':{'servers':10}})
         db=SimpleNamespace(workspace_owner=Mock(return_value=41),workspace_members=Mock(),execute=Mock())
         scope=load_functions('database.py',{'workspace_server_limit'},{},cls='Database')
-        with patch.dict(sys.modules,{'billing':SimpleNamespace(Billing=lambda db:SimpleNamespace(subscription=subscription))}):
+        with patch.dict(sys.modules,{'billing':SimpleNamespace(Billing=lambda db:SimpleNamespace(workspace_subscription=subscription))}):
             self.assertEqual(scope['workspace_server_limit'](db,42),10)
         subscription.assert_called_once_with(41)
         db.workspace_members.assert_not_called()

@@ -161,7 +161,7 @@ async def actor(request:Request,authorization:str=Header(default='')):
         if feature and callable(getattr(store.db,'execute',None)):
             from billing import Billing
             owner=getattr(request.state,'api_token_owner',None) or await asyncio.to_thread(store.db.workspace_owner,uid)
-            subscription=await asyncio.to_thread(Billing(store.db,SUPER_ADMIN_ID).subscription,owner)
+            subscription=await asyncio.to_thread(Billing(store.db,SUPER_ADMIN_ID).workspace_subscription,owner)
             if subscription and subscription['snapshot'].get('features',{}).get(feature) is False:
                 raise HTTPException(status_code=403,detail='این قابلیت در پلن فضای کاری فعال نیست')
         if token_scopes is not None:

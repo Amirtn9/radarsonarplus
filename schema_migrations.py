@@ -34,7 +34,7 @@ def _registry():
 
     from control_store import install_schema as control_schema
     from billing import install_schema as billing_schema, install_financial_event_dates
-    from quota_policy import install_schema as quota_schema
+    from quota_policy import install_schema as quota_schema, install_workspace_policy
     from product_admin import install_schema as product_schema
 
     from config_catalog import install_schema as config_catalog_schema
@@ -66,6 +66,7 @@ def _registry():
         (24, "config_observation_reliability", install_observation_reliability),
         (25, "financial_event_dates", install_financial_event_dates),
         (26, "scoped_config_identity", install_scoped_config_identity),
+        (27, "workspace_plan_entitlement", install_workspace_policy),
     )
 
 

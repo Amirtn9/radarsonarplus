@@ -251,13 +251,22 @@ class Billing:
 
     def subscription(self,uid):
         row=self.db.execute('SELECT * FROM sonar_subscriptions WHERE user_id=%s',(uid,),fetch='one')
+        return self._subscription_view(row)
+
+    def workspace_subscription(self,uid):
+        """Technical entitlement only. Never use to modify purchases or billing."""
+        row=self.db.execute('SELECT * FROM sonar_workspace_subscription(%s)',(int(uid),),fetch='one')
+        return self._subscription_view(row)
+
+    @staticmethod
+    def _subscription_view(row):
         if not row:return None
         result=dict(row);result['limits']={**row['snapshot']['limits'],**row['overrides']}
         result['effective_status']=('expired' if row['status']=='active' and row['expires_at'] and row['expires_at']<=datetime.now(timezone.utc) else row['status'])
         return result
 
     def can_monitor(self,uid):
-        row=self.subscription(uid)
+        row=self.workspace_subscription(uid)
         return not row or (row['effective_status']=='active')
 
     def usage(self,uid):
@@ -266,15 +275,25 @@ class Billing:
           (SELECT COUNT(*) FROM tunnel_configs WHERE owner_id=%s AND type<>'sub_source') configs,
           (SELECT COUNT(*) FROM pro_services WHERE owner_id=%s) websites,
           ((SELECT COUNT(*) FROM servers WHERE owner_id=%s AND agent_id IS NOT NULL)+(SELECT COUNT(*) FROM sonar_hosting_agents WHERE owner_id=%s AND revoked_at IS NULL)) agents,
-          (SELECT COUNT(*) FROM pro_team WHERE owner_id=%s) team,
+          sonar_workspace_member_count(%s) team,
           (SELECT COUNT(*) FROM channels WHERE owner_id=%s) destinations''',tuple([uid]*7),fetch='one')
 
     def account(self,uid):
         from consumption import usage
         user=self.db.get_user(uid)
         if not user:raise UserError('کاربر یافت نشد')
+        from workspace_service import WorkspaceService
+        workspace=WorkspaceService(self.db)
+        owner=workspace.owner(uid)
+        effective=self.workspace_subscription(owner) if len(workspace.members(uid))>1 else None
+        shared={'name':effective['snapshot']['name'],'status':effective['effective_status'],
+                'limits':effective['limits'],'expires_at':effective['expires_at'],
+                'consumption_limits':effective['snapshot'].get('consumption',{}),
+                'policy':effective['snapshot'].get('policy',{}),
+                'usage':self.usage(owner),'consumption':usage(self.db,owner)} if effective else None
         return {'user':{k:user.get(k) for k in ('user_id','full_name','added_date','registered_at','last_active_at','is_banned','wallet_balance')},
                 'subscription':self.subscription(uid),'usage':self.usage(uid),
+                'workspace_entitlement':shared,
                 'consumption':usage(self.db,uid),
                 'orders':self.db.execute('SELECT id,plan_id,amount,method,status,created_at FROM sonar_orders WHERE user_id=%s ORDER BY created_at DESC LIMIT 100',(uid,),fetch='all'),
                 'wallet':self.db.execute('SELECT id,amount,balance,reason,created_at FROM sonar_wallet_ledger WHERE user_id=%s ORDER BY id DESC LIMIT 100',(uid,),fetch='all')}

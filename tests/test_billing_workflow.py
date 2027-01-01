@@ -277,18 +277,20 @@ def test_telegram_premium_capacity_preserves_subscription_and_other_limits(servi
     assert service.subscription(902)['effective_status']=='suspended'
 
 
-def test_shared_workspace_uses_owner_capacity_not_members_plan(service):
+def test_shared_workspace_uses_highest_active_member_plan(service):
     ident=plan(service,0)
     for uid in (902,903):
         service.checkout(uid,ident,'wallet',f'shared-quota-{uid}')
     service.db.execute('INSERT INTO sonar_workspaces(owner_id,member_id) VALUES(902,902),(902,903)')
     service.admin_server_capacity(901,903,premium=True)
     assert service.subscription(903)['limits']['servers']==10
-    assert service.db.workspace_server_limit(903)==2
-    for i in range(2):
+    assert service.db.workspace_server_limit(903)==service.db.workspace_server_limit(902)==10
+    for i in range(10):
         assert service.db.add_server(903,0,dict(name=f'shared-{i}',ip=f'192.0.2.{i+1}',port=22,username='fixture',password=''))>0
-    assert service.db.add_server(903,0,dict(name='full',ip='192.0.2.3',port=22,username='fixture',password=''))==-1
+    assert service.db.add_server(903,0,dict(name='full',ip='192.0.2.11',port=22,username='fixture',password=''))==-1
+    service.manage(901,903,status='suspended',reason='expire supporting entitlement')
+    assert service.db.workspace_server_limit(902)==2
+    assert len(service.db.get_all_user_servers(902))==10
     service.admin_server_capacity(901,902,premium=True)
     assert service.db.workspace_server_limit(903)==10
-    assert service.db.add_server(903,0,dict(name='now-allowed',ip='192.0.2.3',port=22,username='fixture',password=''))>0
-    assert len(service.db.get_all_user_servers(902))==3
+    assert len(service.db.get_all_user_servers(902))==10

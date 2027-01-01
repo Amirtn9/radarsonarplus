@@ -81,7 +81,7 @@ class ServiceStore:
             expected_status=int(expected_status)
             if kind!='http' or not 200<=expected_status<=599: raise ValueError('Invalid HTTP status')
         from billing import Billing
-        sub=Billing(self.db).subscription(owner)
+        sub=Billing(self.db).workspace_subscription(owner)
         maximum=sub['limits']['websites'] if sub else int(os.getenv('SONAR_SERVICE_LIMIT_PER_WORKSPACE','50'))
         with self.db.get_connection() as (conn,cur):
             cur.execute('SELECT pg_advisory_xact_lock(535320,hashtext(%s))',(str(owner),))

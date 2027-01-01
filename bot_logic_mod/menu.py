@@ -88,7 +88,7 @@ async def show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:await update.message.reply_text(txt)
         return
     has_access,msg=await loop.run_in_executor(EXECUTOR,db.check_access,user_id)
-    sub=await loop.run_in_executor(EXECUTOR,Billing(db).subscription,user_id)
+    sub=await loop.run_in_executor(EXECUTOR,Billing(db).workspace_subscription,user_id)
     if sub:
         status={'active':'فعال','expired':'پایان اعتبار','suspended':'معلق','cancelled':'لغوشده'}[sub['effective_status']]
         if sub['plan_id'] is None and sub['effective_status']!='active':status='در انتظار انتخاب پلن'

@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 26
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 27
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -1417,7 +1417,7 @@ def test_reciprocal_workspace_confirm_merge_shared_legacy_premium_and_leave(isol
         assert service.decide(902,req,True)==(901,True)
         assert db.workspace_owner(902)==901
         assert ProStore(db).role(902,901)=='manager'
-        assert db.workspace_server_limit(901)==db.workspace_server_limit(902)==12
+        assert db.workspace_server_limit(901)==db.workspace_server_limit(902)==10
         assert db.get_effective_user(901)['plan_type']==db.get_effective_user(902)['plan_type']==1
         assert db.get_user(901)['plan_type']==0
         assert db.get_user(902)['wallet_balance']==222
@@ -1548,3 +1548,50 @@ def test_workspace_leave_api_requires_confirmation_and_preserves_team(isolated_d
         assert db.get_server_by_id(sid)['owner_id']==901
         uid['value']=901
         assert client.post('/api/control/workspaces/leave',json={'confirmed':True}).status_code==409
+
+
+def test_workspace_uses_one_highest_active_commercial_plan_without_mixing_limits(isolated_database):
+    from psycopg2.extras import Json
+    from schema_migrations import run_startup_migrations
+    from workspace_service import WorkspaceService,ACTOR_ID
+    from billing import Billing
+    from consumption import consume
+    from user_errors import UserError
+    db,_=isolated_database;run_startup_migrations(db);billing=Billing(db)
+    db.execute("INSERT INTO users(user_id,full_name,plan_type,wallet_balance) VALUES(901,'Leader',0,111),(902,'Member',1,222),(903,'Other',0,333)")
+    def snapshot(name,servers,configs,daily,price):
+        return {'name':name,'price':price,'days':30,'limits':{'servers':servers,'configs':configs,'websites':3,'agents':3,'team':2,'destinations':3},
+                'features':{'agents':True},'policy':{'min_interval_seconds':60,'retention_days':30},'consumption':{'config_tests_daily':daily}}
+    db.execute("INSERT INTO sonar_subscriptions(user_id,snapshot,expires_at) VALUES(%s,%s,NOW()+INTERVAL '1 day'),(%s,%s,NOW()+INTERVAL '2 days')",
+               (901,Json(snapshot('Small',2,100,10,0)),902,Json(snapshot('High',6,10,3,2000))))
+    consume(db,901,'config_tests_daily','fixture-root')
+    consume(db,902,'config_tests_daily','fixture-member')
+    service=WorkspaceService(db);req=service.request(901,902)
+    actor=ACTOR_ID.set(902)
+    try:assert service.decide(902,req,True)==(901,True)
+    finally:ACTOR_ID.reset(actor)
+    for uid in (901,902):
+        effective=billing.workspace_subscription(uid)
+        assert effective['snapshot']['name']=='High'
+        assert effective['limits']['servers']==6
+        assert effective['limits']['configs']==10  # not the smaller plan's 100
+        assert db.workspace_server_limit(uid)==6
+        assert db.get_effective_user(uid)['plan_type']==1
+        assert db.check_access(uid)[0]
+    assert billing.subscription(901)['snapshot']['name']=='Small'
+    assert billing.account(901)['workspace_entitlement']['limits']['configs']==10
+    assert billing.account(901)['user']['wallet_balance']==111
+    assert 'user_id' not in billing.account(901)['workspace_entitlement']
+    consume(db,901,'config_tests_daily','fixture-third')
+    with pytest.raises(UserError):consume(db,901,'config_tests_daily','fixture-fourth')
+    db.execute("UPDATE sonar_subscriptions SET status='suspended' WHERE user_id=901")
+    assert db.check_access(901)[0] and db.workspace_server_limit(901)==6
+    for i in range(6):
+        db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,%s,%s)",(f'fixture {i}',f'192.0.2.{i+1}'))
+    with pytest.raises(Exception,match='QUOTA_EXCEEDED:servers'):
+        db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'over quota','192.0.2.99')")
+    assert service.leave(902)==901
+    assert billing.workspace_subscription(902)['snapshot']['name']=='High'
+    assert billing.workspace_subscription(901)['snapshot']['name']=='Small'
+    assert not db.check_access(901)[0]
+    assert len(db.get_all_user_servers(901))==6  # downgrade never deletes resources
