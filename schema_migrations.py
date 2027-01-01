@@ -28,7 +28,7 @@ def _registry():
     from web_agent_jobs import install_schema as web_agent_jobs_schema
     from web_login import install_schema as web_login_schema, install_security_schema as web_security_schema
     from web_login import install_session_schema
-    from config_alerts import install_schema as config_alert_schema, install_observation_reliability
+    from config_alerts import install_schema as config_alert_schema, install_observation_reliability, install_speed_state
     from log_management import install_schema as log_schema
     from log_management import install_reliability_schema as log_reliability_schema
 
@@ -73,6 +73,7 @@ def _registry():
         (31, "path_quality", install_path_quality),
         (32, "service_dns_state", install_dns_state),
         (33, "icmp_policy", install_icmp_policy),
+        (34, "config_speed_state", install_speed_state),
     )
 
 

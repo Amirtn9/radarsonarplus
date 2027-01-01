@@ -250,3 +250,26 @@ def test_icmp_unanswered_ratio_excludes_unknown_results():
     assert node(['TIMEOUT',1])['icmp_loss_pct']==100
     assert node(['OK',.01],['ERROR'])['icmp_loss_pct'] is None
     assert node()['icmp_loss_pct'] is None
+
+
+def test_prefix_origin_validation_and_visibility_are_independent(monkeypatch):
+    key=('2001:db8::/32','AS12345')
+    validation={'prefix':key[0],'resource':12345,'status':'invalid_length'}
+    visibility={'resource':key[0],'visibility':{'v6':{'total_ris_peers':8,'ris_peers_seeing':6}}}
+    def request(url,params):
+        if 'rpki-validation' in url:
+            assert params=={'resource':'12345','prefix':key[0]}
+            return {'status':'ok','data':validation},'ok'
+        assert params=={'resource':key[0]}
+        return {'status':'ok','data':visibility},'ok'
+    monkeypatch.setattr(rep,'_request',request)
+    result=rep._prefix_info(key)
+    assert result['rpki']=='invalid_length' and result['percent']==75
+    validation['resource']=23456
+    assert 'rpki' not in rep._prefix_info(key)
+    validation['resource']=12345
+    validation['prefix']='2001:db8::/48'
+    visibility['visibility']['v6']['total_ris_peers']=0
+    assert rep._prefix_info(key)['status']=='unavailable'
+    visibility['visibility']['v6']['total_ris_peers']=5
+    assert 'percent' not in rep._prefix_info(key)

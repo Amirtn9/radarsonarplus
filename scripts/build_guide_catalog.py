@@ -16,6 +16,8 @@ def literal(node):
 
 
 def explanation(label, callback):
+    if callback.startswith(('ui_grant_list_', 'ui_grant_view_')):
+        return 'مجوزهای نصب Agent روی سرورهای خودتان را ببینید. برای لغو، سرور را انتخاب کنید و دکمه لغو مجوز نصب را بزنید. لغو پس از پایان اشتراک هم ممکن است.'
     if callback=='v6_ip_keys':
         return 'فرم امن ثبت، جایگزینی و حذف کلیدهای سرویس اعتبار IP فقط برای مدیر اصلی؛ بدون نمایش مجدد کلید و بدون SSH.'
     if callback.startswith('act_ipreputation_'):

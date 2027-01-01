@@ -611,8 +611,12 @@ def _store_heartbeat(database,row,signal):
     store=ProStore(database)
     sid,owner=row['id'],row['owner_id']
     with database.get_connection() as (conn,cur):
+        # One round takes ceil(eligible / 16) ten-second ticks. Allow
+        # scheduling jitter but never bridge a long monitoring interruption.
+        rounds=(row.get('fleet_size',1)+15)//16
+        agent_window=max(45,min(300,10*rounds+15))
         cur.execute("""SELECT s.name,s.resource_thresholds,s.path_quality,
-                s.quick_agent_ref=s.agent_id AND s.quick_agent_at>NOW()-INTERVAL '90 seconds' AS recent_quality,
+                s.quick_agent_ref=s.agent_id AND s.quick_agent_at>NOW()-%s*INTERVAL '1 second' AS recent_quality,
                 (s.maintenance_until IS NULL OR s.maintenance_until<=NOW()) AS resources_enabled,
                 (s.maintenance_until IS NULL OR s.maintenance_until<=NOW())
                 AND COALESCE((SELECT value FROM settings WHERE owner_id=s.owner_id
@@ -623,7 +627,7 @@ def _store_heartbeat(database,row,signal):
                 AND s.is_active=1 AND clock_timestamp()-%s::timestamptz<INTERVAL '10 seconds'
                 AND sonar_monitor_allowed(s.owner_id,'servers',s.id)
                 AND sonar_monitor_allowed(s.owner_id,'agents',s.id) FOR UPDATE OF s""",
-                (sid,owner,row['agent_id'],row['enrollment'],row['started']))
+                (max(90,agent_window),sid,owner,row['agent_id'],row['enrollment'],row['started']))
         server=cur.fetchone()
         if not server:
             conn.commit()
@@ -641,10 +645,6 @@ def _store_heartbeat(database,row,signal):
         if signal is None and not row.get('ssh_reachable'):
             conn.commit()
             return
-        # One round takes ceil(eligible / 16) ten-second ticks. Allow
-        # scheduling jitter but never bridge a long monitoring interruption.
-        rounds=(row.get('fleet_size',1)+15)//16
-        agent_window=max(45,min(300,10*rounds+15))
         cur.execute("""UPDATE servers SET quick_agent_at=%s,quick_agent_ref=agent_id,
             quick_agent_failures=CASE WHEN %s THEN 0
                 WHEN quick_agent_ref=agent_id AND quick_agent_at>NOW()-%s*INTERVAL '1 second'

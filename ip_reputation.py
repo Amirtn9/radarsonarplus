@@ -558,12 +558,58 @@ def _public_as_label(value):
     return 0<n<4294967295 and not (64496<=n<=65551 or n>=4200000000 or n==23456)
 
 
+_RPKI_STATUS={'valid':'مجاز طبق ROA','invalid_asn':'شماره AS مجاز نیست',
+              'invalid_length':'طول پیشوند مجاز نیست','unknown':'ROA پیدا نشد'}
+
+
+def _prefix_info(key):
+    prefix,asn=key
+    network=ipaddress.ip_network(prefix)
+    result={'status':'unavailable','prefix':prefix,'asn':asn}
+    base='https://stat.ripe.net/data/'
+    raw,_=_request(base+'rpki-validation/data.json',{'resource':asn[2:],'prefix':prefix})
+    data=_dict(_dict(raw).get('data'))
+    state=data.get('status')
+    if (_dict(raw).get('status')=='ok' and data.get('prefix')==prefix
+            and str(data.get('resource')) in (asn,asn[2:]) and isinstance(state,str) and state in _RPKI_STATUS):
+        result.update(rpki=state,rpki_label=_RPKI_STATUS[state],status='partial')
+    raw,_=_request(base+'routing-status/data.json',{'resource':prefix})
+    data=_dict(_dict(raw).get('data'))
+    if _dict(raw).get('status')=='ok' and data.get('resource')==prefix:
+        family=_dict(_dict(data.get('visibility')).get('v'+str(network.version)))
+        seen,total=family.get('ris_peers_seeing'),family.get('total_ris_peers')
+        if type(seen) is int and type(total) is int and 0<=seen<=total and total>0:
+            result.update(seen=seen,total=total,percent=round(seen*100/total,1),
+                          status='ok' if 'rpki' in result else 'partial')
+            if isinstance(data.get('query_time'),str):
+                result['at']=_date(data['query_time'])
+    return result
+
+
+def _prefix_lines(data):
+    lines=[f"🛣 RIPEstat · {data['prefix']} · {data['asn']}",
+           'مجوز اعلان مسیر (RPKI): '+data.get('rpki_label','نامشخص')]
+    if 'seen' in data:
+        lines.append(f"دیدپذیری در RIS: {data['seen']} از {data['total']} همتا ({data['percent']:g}%)")
+        if data.get('at'):lines.append('زمان مشاهده: '+data['at'])
+    return lines
+
+
 def lookup_routed_ip(value):
     report=lookup_ip(value)
     ripe=next((r for r in report['providers'] if r['provider']=='RIPEstat' and r['status']=='ok'),None)
     if ripe and _public_as_label(ripe['network'].get('asn')):
         asn=ripe['network']['asn']
-        data=_cached('ParsAbr',asn,_parsabr)
+        prefix=ripe['network'].get('range')
+        if public_ip(value) and prefix:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                future=pool.submit(_cached,'RIPE-prefix',(prefix,asn),_prefix_info)
+                data=_cached('ParsAbr',asn,_parsabr)
+                info=future.result()
+                if info.get('prefix'):
+                    report['prefix_info']=info
+        else:
+            data=_cached('ParsAbr',asn,_parsabr)
         report['parsabr']={k:data[k] for k in ('status','asn','name','country','incoming','timestamp') if k in data}
     return report
 
@@ -600,6 +646,8 @@ def format_reputation(report):
     routing=next((r['network'] for r in report['providers'] if r['provider']=='RIPEstat' and r.get('network')),None)
     if routing and network.get('source')!='RIPEstat':
         lines.append(f"• مسیر BGP (RIPEstat): {routing.get('asn') or 'نامشخص'} · {routing.get('range') or 'نامشخص'}")
+    if report.get('prefix_info'):
+        lines.extend(_prefix_lines(report['prefix_info']))
     if report.get('parsabr'):
         lines.extend(_parsabr_lines(report['parsabr']))
     lines+=['','🔎 تشخیص اتصال و سابقه']

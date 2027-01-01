@@ -51,6 +51,8 @@ async def team_home(update,context):
          f'👥 اعضا: {len(members)}\n' + '\n'.join(f'• <code>{m}</code>' for m in members[:20]) +
          '\n\n💳 اعتبار، کیف پول و پرداخت‌های هر حساب خصوصی باقی می‌ماند.')
     buttons=[[B('🤝 درخواست هم‌گروهی',callback_data='ui_team_invite')]] if actor==leader else []
+    if actor==leader:
+        buttons.append([B('مجوزهای نصب Agent من',callback_data='ui_grant_list_0')])
     context.user_data.pop('team_successor',None)
     if actor==leader and len(members)>1:
         buttons.append([B('انتقال مدیریت و خروج',callback_data='ui_team_pick_0')])
@@ -242,6 +244,16 @@ async def install_permission(update,context):
     action,raw=update.callback_query.data.split('_')[-2:]
     pending=context.user_data.pop('install_permission',None)
     try:
+        if action=='list':
+            rows=await run_sync(db.execute,'''SELECT s.id,s.name FROM servers s
+                JOIN sonar_install_grants g ON g.server_id=s.id AND g.owner_id=s.owner_id
+                WHERE s.owner_id=%s AND s.id>%s ORDER BY s.id LIMIT 9''',(actor,int(raw)),'all')
+            buttons=[[B(f"#{r['id']} · {str(r['name'])[:40]}",callback_data=f"ui_grant_view_{r['id']}")] for r in rows[:8]]
+            if len(rows)>8:
+                buttons.append([B('مجوزهای بعدی',callback_data=f"ui_grant_list_{rows[7]['id']}")])
+            buttons.append([B('بازگشت',callback_data='ui_team_home')])
+            await show(update,'برای بررسی و لغو مجوز نصب، سرور را انتخاب کنید.' if rows else 'مجوز فعالی در این صفحه وجود ندارد.',M(buttons))
+            return
         if action=='confirm':
             if not pending or pending[0]!=raw or pending[1]!=actor or pending[3]!=SUPER_ADMIN_ID:
                 raise ValueError
@@ -252,7 +264,7 @@ async def install_permission(update,context):
         sid=int(raw)
         if action=='revoke':
             await run_sync(set_install_grant,db,actor,sid,SUPER_ADMIN_ID,False)
-            await show(update,'مجوز نصب لغو شد. عملیات در حال اجرا ممکن است به پایان برسد.',back(f'ui_server_advanced_{sid}'))
+            await show(update,'مجوز نصب لغو شد. عملیات در حال اجرا ممکن است به پایان برسد.',back('ui_grant_list_0'))
             return
         row=await run_sync(db.execute,"""SELECT s.name,s.ip,s.port,s.xmin::text AS revision,
             g.admin_id FROM servers s LEFT JOIN sonar_install_grants g ON g.server_id=s.id
@@ -372,7 +384,7 @@ def register(app):
     app.add_handler(CQ(server_tools,pattern=r'^ui_server_tools_[0-9]+$'),group=0)
     app.add_handler(CQ(server_settings,pattern=r'^ui_server_settings_[0-9]+$'),group=0)
     app.add_handler(CQ(delete_confirm,pattern=r'^ui_delete_[0-9]+$'),group=0)
-    app.add_handler(CQ(install_permission,pattern=r'^ui_grant_(?:(?:view|revoke)_[0-9]+|confirm_[a-f0-9]{20})$'),group=0)
+    app.add_handler(CQ(install_permission,pattern=r'^ui_grant_(?:(?:view|revoke|list)_[0-9]{1,19}|confirm_[a-f0-9]{20})$'),group=0)
     app.add_handler(CQ(server_advanced,pattern=r'^ui_server_advanced_[0-9]+$'),group=0)
     app.add_handler(ConversationHandler(
         entry_points=[CQ(invite_start,pattern='^ui_team_invite$')],

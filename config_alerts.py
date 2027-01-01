@@ -25,6 +25,7 @@ class AlertSettings(BaseModel):
     score_delta: int = Field(default=20, ge=5, le=100)
     cooldown_minutes: int = Field(default=15, ge=1, le=1440)
     scheduled: bool = False
+    speed_checks: bool = Field(default=False,strict=True)
     probe_interval_minutes: int = Field(default=10, ge=2, le=1440)
     report_enabled: bool = False
     report_interval_minutes: int = Field(default=60, ge=15, le=10080)
@@ -120,6 +121,37 @@ def install_observation_reliability(db):
         conn.commit()
 
 
+def install_speed_state(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("""ALTER TABLE config_alert_settings ADD COLUMN IF NOT EXISTS speed_checks BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE config_alert_state ADD COLUMN IF NOT EXISTS speed_state JSONB""")
+        conn.commit()
+
+
+def speed_transition(previous,value):
+    """Compare like-for-like scheduled downloads on the same configuration and node."""
+    import math
+    from statistics import median
+    samples=previous.get('samples',[])
+    active=previous.get('active',False)
+    state={'samples':samples,'active':active,'streak':0}
+    if type(value) not in (float,int) or not math.isfinite(value) or value<=0:
+        return state,None
+    if len(samples)<5:
+        state['samples']=samples+[value]
+        return state,None
+    reference=median(samples)
+    qualifies=value>=reference*.8 if active else value<=reference*.5
+    if qualifies:
+        state['streak']=previous.get('streak',0)+1
+        if state['streak']>=2:
+            state.update(active=not active,streak=0)
+            return state,('recovery' if active else 'drop',reference)
+    elif not active:
+        state['samples']=samples[1:]+[value]
+    return state,None
+
+
 def save_settings(pro, actor, owner, values):
     pro.require(actor, owner, write=True)
     validated = AlertSettings.model_validate(values).model_dump()
@@ -147,9 +179,10 @@ def delivery_policy(db, owner, event, event_key=""):
     from pro_jobs import quiet_now
     prefs = settings(db, owner)
     flag = {'config_down': 'notify_down', 'config_recovery': 'notify_recovery',
-            'config_score': 'notify_score', 'config_report': 'report_enabled'}.get(event)
+            'config_speed':'speed_checks', 'config_score': 'notify_score', 'config_report': 'report_enabled'}.get(event)
     parts = event_key.split(':')
     enabled = bool(prefs['enabled'] and flag and prefs[flag])
+    if event=='config_speed' and not prefs['scheduled']:return False,False
     if enabled and len(parts)>=4 and parts[0]=='config' and parts[1].isdigit() and parts[2].isdigit():
         cid, metric = int(parts[1]), int(parts[2])
         enabled = cid not in prefs['muted_config_ids'] and bool(db.execute(
@@ -183,6 +216,17 @@ def _apply_metric(cur, row, prefs):
         if stable != 'down':
             event = 'config_down'
         stable = 'down'
+    speed=None
+    if region.startswith('scheduled:') and prefs.get('speed_checks') and prefs.get('scheduled'):
+        from psycopg2.extras import Json
+        baseline=(previous.get('speed_state') or {}) if same_source else {}
+        state,change=speed_transition(baseline,row.get('down_mbps') if success else None)
+        speed=Json(state)
+        if change and prefs['enabled'] and cid not in prefs['muted_config_ids']:
+            phase,reference=change
+            title='✅ بازیابی سرعت دانلود' if phase=='recovery' else '⚠️ افت سرعت دانلود'
+            _enqueue(cur,row['owner_id'],f'config:{cid}:{metric}:speed','config_speed',
+                f"{title} | کانفیگ #{cid}\nآخرین آزمون: {row['down_mbps']:.2f} Mbps\nمیانه پنج نمونه مبنا: {reference:.2f} Mbps")
     score = score_config(row['ping'], row['jitter'], success)
     anchor = previous['score_anchor'] if same_source else None
     score_at = previous['last_score_at'] if same_source else None
@@ -207,8 +251,8 @@ def _apply_metric(cur, row, prefs):
     if anchor is None or event:
         anchor, score_at = score, now
     cur.execute('''UPDATE config_alert_state SET last_metric_id=%s,failures=%s,stable_status=%s,
-        score_anchor=%s,last_score_at=%s,source_changed_at=%s WHERE config_id=%s AND region=%s''',
-        (metric, failures, stable, anchor, score_at, row['catalog_changed_at'], cid, region))
+        score_anchor=%s,last_score_at=%s,source_changed_at=%s,speed_state=%s WHERE config_id=%s AND region=%s''',
+        (metric, failures, stable, anchor, score_at, row['catalog_changed_at'], speed, cid, region))
 
 
 def consume_metrics(db):
@@ -223,7 +267,7 @@ def consume_metrics(db):
         if not ids:
             conn.commit()
             return 0
-        cur.execute('''SELECT m.id,m.owner_id,m.config_id,m.region,m.ok,m.ping,m.jitter,c.name,c.catalog_changed_at
+        cur.execute('''SELECT m.id,m.owner_id,m.config_id,m.region,m.ok,m.ping,m.jitter,m.down_mbps,c.name,c.catalog_changed_at
           FROM pro_metrics m JOIN tunnel_configs c ON c.id=m.config_id AND c.owner_id=m.owner_id
           WHERE m.id=ANY(%s) AND (c.catalog_changed_at IS NULL OR m.measured_at>=c.catalog_changed_at)
           ORDER BY m.id FOR SHARE OF c''', (ids,))
@@ -245,7 +289,7 @@ def consume_metrics(db):
 
 def claim_scheduled(db):
     with db.get_connection() as (conn, cur):
-        cur.execute('''SELECT owner_id,last_config_id FROM config_alert_settings WHERE enabled AND scheduled
+        cur.execute('''SELECT owner_id,last_config_id,speed_checks FROM config_alert_settings WHERE enabled AND scheduled
             AND next_probe_at<=NOW() ORDER BY next_probe_at FOR UPDATE SKIP LOCKED LIMIT 5''')
         rows = [dict(row) for row in cur.fetchall()]
         for row in rows:
@@ -319,10 +363,14 @@ async def scheduled_config_probe_job(context):
         owners = await asyncio.to_thread(claim_scheduled, pro.db)
         sem = asyncio.Semaphore(3)
 
-        async def probe(row, monitor, owner):
+        async def probe(row, monitor, owner, measure=False):
             async with sem:
                 try:
-                    ok, data = await asyncio.wait_for(tunnel_manager._test_via_ws(monitor, row['link'], size=.25, timeout=65,owner_id=owner), timeout=85)
+                    if measure:
+                        measure=bool(await asyncio.to_thread(pro.db.execute,
+                            'SELECT 1 FROM config_alert_settings WHERE owner_id=%s AND enabled AND scheduled AND speed_checks',
+                            (owner,),fetch='one'))
+                    ok, data = await asyncio.wait_for(tunnel_manager._test_via_ws(monitor, row['link'], size=1 if measure else .25, timeout=65,owner_id=owner), timeout=85)
                     if ok and isinstance(data, dict) and data.get('status') in ('OK', 'Fail'):
                         await asyncio.to_thread(_record, owner, row['id'], f"scheduled:{monitor['id']}",
                                                 data, pro, row['config_revision'])
@@ -343,7 +391,7 @@ async def scheduled_config_probe_job(context):
                 (owner, owner_row['last_config_id']), fetch='all')
             if configs:
                 await asyncio.to_thread(pro.db.execute, 'UPDATE config_alert_settings SET last_config_id=%s WHERE owner_id=%s', (configs[-1]['id'], owner))
-                tasks.extend(probe(cfg, monitor, owner) for cfg in configs)
+                tasks.extend(probe(cfg, monitor, owner, owner_row.get("speed_checks",False)) for cfg in configs)
         if tasks:
             await asyncio.gather(*tasks)
         await asyncio.to_thread(consume_metrics, pro.db)

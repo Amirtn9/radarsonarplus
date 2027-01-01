@@ -2,7 +2,7 @@
 (() => {
  const byId=id=>document.getElementById(id);
  const form=byId('config-alert-form');if(!form)return;
- const bools=['enabled','notify_down','notify_recovery','notify_score','scheduled','report_enabled'];
+ const bools=['enabled','notify_down','notify_recovery','notify_score','speed_checks','scheduled','report_enabled'];
  const numbers=['failure_threshold','score_delta','cooldown_minutes','probe_interval_minutes','report_interval_minutes'];
  let loaded=false;
  async function load(){

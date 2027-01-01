@@ -141,6 +141,14 @@
      const ripe=(report.providers||[]).find(r=>r.provider==='RIPEstat'&&r.network?.range);
      if(ripe&&a.network.source!=='RIPEstat'){add(list,'dt','intel-muted','مسیر BGP · RIPEstat');add(list,'dd','', (ripe.network.asn||'نامشخص')+' · '+ripe.network.range).dir='ltr';}
    }
+   const prefix=report.prefix_info;
+   if(prefix){
+     const routes=card('اعتبار اعلان مسیر · RIPEstat');
+     add(routes,'p','',prefix.prefix+' · '+prefix.asn).dir='ltr';
+     add(routes,'p','','RPKI: '+(prefix.rpki_label||'نامشخص'));
+     if(Number.isFinite(prefix.percent))add(routes,'p','','دیدپذیری در RIS: '+prefix.seen+' از '+prefix.total+' همتا ('+prefix.percent+'%)');
+     if(prefix.at)add(routes,'p','intel-muted','زمان مشاهده: '+prefix.at);
+   }
    const bgp=report.parsabr;
    if(bgp){
      const panel=card('مسیرهای شبکه · پارس‌ابر');
