@@ -554,3 +554,108 @@ async def server_report_job(context):
         logger.error('Server report job failed: %s',type(exc).__name__)
     finally:
         _ACTIVE_JOB_TYPES.discard('server-report')
+
+
+def _heartbeat_candidates(database):
+    # Rotate through eligible registered agents even when a subscription is
+    # unavailable or the monitor cannot establish a definite result.
+    with database.get_connection() as (conn,cur):
+        cur.execute("""INSERT INTO pro_job_cursors(name,last_id) VALUES('quick_heartbeat',0)
+            ON CONFLICT DO NOTHING""")
+        cur.execute("SELECT last_id FROM pro_job_cursors WHERE name='quick_heartbeat' FOR UPDATE")
+        pos=cur.fetchone()['last_id']
+        cur.execute("""SELECT s.id,s.owner_id,s.ip,s.port,s.ws_port,s.agent_id,
+                a.xmin::text AS enrollment,clock_timestamp() AS started
+            FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip
+                AND a.ssh_port=s.port AND a.ws_port=s.ws_port
+            WHERE s.is_active=1 AND a.agent_cert_pem<>'' AND a.agent_token<>''
+                AND s.port BETWEEN 1 AND 65535 AND s.ws_port BETWEEN 1 AND 65535
+                AND sonar_monitor_allowed(s.owner_id,'servers',s.id)
+                AND sonar_monitor_allowed(s.owner_id,'agents',s.id)
+            ORDER BY (s.id>%s) DESC,s.id LIMIT 16""",(pos,))
+        rows=cur.fetchall()
+        if rows:
+            cur.execute("UPDATE pro_job_cursors SET last_id=%s WHERE name='quick_heartbeat'",(rows[-1]['id'],))
+        conn.commit()
+        return rows
+
+
+async def _heartbeat_signal(row):
+    """Only concurrent loss of both registered paths can count toward outage."""
+    import ipaddress
+    import errno
+    address=ipaddress.ip_address(row['ip'])
+    if not address.is_global or address.is_multicast or address.is_reserved:
+        return None
+    try:
+        result=await asyncio.wait_for(ServerMonitor.ws_send_command(
+            str(address),row['ws_port'],None,{'action':'get_stats'},timeout=2),4)
+    except asyncio.TimeoutError:
+        result={'error':'timeout'}
+    if not isinstance(result,dict):
+        return None
+    if result.get('status')=='Online' and not result.get('error'):
+        return True
+    error=str(result.get('error',''))
+    if error!='timeout' and not error.startswith('os_error:'):
+        return None
+    try:
+        _,writer=await asyncio.wait_for(asyncio.open_connection(str(address),row['port']),2)
+    except asyncio.TimeoutError:
+        return False
+    except OSError as exc:
+        return False if exc.errno in (errno.ETIMEDOUT,errno.ECONNREFUSED,errno.EHOSTUNREACH) else None
+    writer.close()
+    # An open SSH socket alone cannot confirm recovery.
+    return None
+
+
+def _store_heartbeat(database,row,signal):
+    from pro_store import ProStore
+    from settings import DOWN_RETRY_LIMIT
+    store=ProStore(database)
+    sid,owner=row['id'],row['owner_id']
+    with database.get_connection() as (conn,cur):
+        cur.execute("""SELECT s.name,(s.maintenance_until IS NULL OR s.maintenance_until<=NOW())
+                AND COALESCE((SELECT value FROM settings WHERE owner_id=s.owner_id
+                AND key='down_alert_enabled'),'1')='1' AS notify
+            FROM servers s JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip
+                AND a.ssh_port=s.port AND a.ws_port=s.ws_port
+            WHERE s.id=%s AND s.owner_id=%s AND s.agent_id=%s AND a.xmin::text=%s
+                AND s.is_active=1 AND clock_timestamp()-%s::timestamptz<INTERVAL '10 seconds'
+                AND sonar_monitor_allowed(s.owner_id,'servers',s.id)
+                AND sonar_monitor_allowed(s.owner_id,'agents',s.id) FOR UPDATE OF s""",
+                (sid,owner,row['agent_id'],row['enrollment'],row['started']))
+        server=cur.fetchone()
+        if not server:
+            conn.commit()
+            return
+        cur.execute("""SELECT 1 FROM pro_server_monitor_state WHERE server_id=%s
+            AND owner_id=%s AND last_checked_at>=%s::timestamptz-INTERVAL '2 seconds'""",
+            (sid,owner,row['started']))
+        if cur.fetchone():
+            conn.commit()
+            return
+        event,_,generation=store.record_server_transition(cur,owner,sid,signal,DOWN_RETRY_LIMIT,
+            server['name'],'ارتباط با Agent و پورت SSH از مسیر پایش برقرار نشد.',server['notify'])
+        if event:
+            cur.execute("UPDATE servers SET last_status=%s WHERE id=%s",('Online' if signal else 'Offline',sid))
+        conn.commit()
+    if event:
+        store.publish_server_transition(event,owner,sid,server['name'],generation)
+
+
+async def quick_heartbeat_job(context):
+    """Bounded reachability checks; never issue SSH commands or write telemetry."""
+    async def inspect_one(row):
+        try:
+            if row['id'] in _RESOURCE_RUNNING:return
+            allowed,_=await run_sync(db.check_access,row['owner_id'],SUPER_ADMIN_ID)
+            if not allowed:return
+            signal=await _heartbeat_signal(row)
+            if signal is not None:
+                await run_sync(_store_heartbeat,db,row,signal)
+        except Exception as exc:
+            logger.warning('Heartbeat unavailable server=%s type=%s',row['id'],type(exc).__name__)
+    rows=await run_sync(_heartbeat_candidates,db)
+    await asyncio.gather(*(inspect_one(row) for row in rows))

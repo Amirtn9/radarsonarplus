@@ -216,6 +216,7 @@ def main():
         app.job_queue.run_repeating(workspace_alert_job, interval=10, first=15,
                                     job_kwargs={'max_instances':1, 'coalesce':True})
         app.job_queue.run_repeating(cronjobs.auto_scheduler_job, interval=120, first=30)
+        app.job_queue.run_repeating(cronjobs.quick_heartbeat_job,interval=10,first=8,job_kwargs={"max_instances":1,"coalesce":True})
         app.job_queue.run_repeating(cronjobs.global_monitor_job, interval=60, first=10, job_kwargs={'max_instances':1,'coalesce':True})
         app.job_queue.run_repeating(cronjobs.server_report_job,interval=60,first=45,job_kwargs={'max_instances':1,'coalesce':True})
         app.job_queue.run_repeating(cronjobs.monitor_tunnels_job, interval=60, first=20)
@@ -239,7 +240,10 @@ def main():
                                     job_kwargs={'max_instances':1,'coalesce':True})
         app.job_queue.run_repeating(fleet_heartbeat_job, interval=90, first=45,
                                     job_kwargs={'max_instances':1,'coalesce':True})
-        from service_jobs import service_check_job
+        from service_jobs import service_check_job, flush_notifications
+        # A slow uptime probe or retention sweep must not delay queued alerts.
+        app.job_queue.run_repeating(flush_notifications, interval=3, first=5,
+                                    job_kwargs={'max_instances':1,'coalesce':True})
         app.job_queue.run_repeating(service_check_job, interval=30, first=35,
                                     job_kwargs={'max_instances':1,'coalesce':True})
     else:

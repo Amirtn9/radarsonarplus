@@ -1709,3 +1709,91 @@ def test_completed_observation_releases_only_its_own_lease(isolated_database):
     changed=dict(server,_sample_lease=claim_sample(db,sid))
     db.execute("UPDATE servers SET ip='192.0.2.2' WHERE id=%s",(sid,))
     assert not db.persist_server_observation(changed,{'status':'Offline'})
+
+
+def test_recovery_waits_for_failure_delivery_and_reports_duration(isolated_database):
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    from service_jobs import claim_notifications,mark_notification
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Test')")
+    sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Edge','192.0.2.1') RETURNING id",fetch='one')['id']
+    pro=ProStore(db)
+    pro.record_server_observation(901,sid,False,1,'Edge')
+    db.execute("UPDATE pro_incidents SET opened_at=NOW()-INTERVAL '190 seconds' WHERE resource_id=%s",(sid,))
+    pro.record_server_observation(901,sid,True,1,'Edge')
+    down,=claim_notifications(db)
+    assert down['event_type']=='server_down'
+    assert not claim_notifications(db)
+    mark_notification(db,down['id'],'failed')
+    assert not claim_notifications(db)
+    db.execute("UPDATE pro_notification_outbox SET next_attempt_at=NOW() WHERE id=%s",(down['id'],))
+    retry,=claim_notifications(db)
+    assert retry['id']==down['id']
+    mark_notification(db,retry['id'],'sent')
+    up,=claim_notifications(db)
+    assert up['event_type']=='recovery'
+    assert all(f'شناسه اختلال: {sid}-1' in x['message'] for x in (down,up))
+    assert '3 دقیقه و 10 ثانیه' in up['message']
+
+
+def test_quick_heartbeat_transitions_and_enrollment_fence(isolated_database,monkeypatch):
+    import asyncio
+    import cronjobs
+    from schema_migrations import run_startup_migrations
+    from pro_store import ProStore
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    aid=db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+        VALUES('192.0.2.1',22,8080,'fixture','fixture') RETURNING id""",fetch='one')['id']
+    sid=db.execute("""INSERT INTO servers(owner_id,name,ip,port,ws_port,agent_id)
+        VALUES(901,'Edge','192.0.2.1',22,8080,%s) RETURNING id""",(aid,),fetch='one')['id']
+    db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Unenrolled','192.0.2.2')")
+    ProStore(db).set_preference(901,901,'server_failure_threshold',2)
+    monkeypatch.setattr(cronjobs,'db',db)
+    async def sample(row):
+        assert row['id']==sid
+        return sample.signal
+    monkeypatch.setattr(cronjobs,'_heartbeat_signal',sample)
+    def tick(value):
+        sample.signal=value
+        db.execute("UPDATE pro_server_monitor_state SET last_checked_at=NOW()-INTERVAL '10 seconds'")
+        asyncio.run(cronjobs.quick_heartbeat_job(None))
+    tick(False)
+    tick(False)
+    tick(False)
+    tick(None)
+    assert db.get_server_by_id(sid)['last_status']=='Offline'
+    tick(True)
+    assert db.get_server_by_id(sid)['last_status']=='Online'
+    assert [r['event_type'] for r in db.execute('SELECT event_type FROM pro_notification_outbox ORDER BY id',fetch='all')]==['server_down','recovery']
+    row,=cronjobs._heartbeat_candidates(db)
+    db.execute("UPDATE pro_server_monitor_state SET last_checked_at=NOW()-INTERVAL '10 seconds'")
+    db.execute("UPDATE agent_nodes SET agent_token='changed' WHERE id=%s",(aid,))
+    cronjobs._store_heartbeat(db,row,False)
+    assert db.execute('SELECT consecutive_failures FROM pro_server_monitor_state',fetch='one')['consecutive_failures']==0
+
+
+def test_quick_heartbeat_distinguishes_agent_from_host(monkeypatch):
+    import asyncio,cronjobs,ipaddress
+    from unittest.mock import AsyncMock,Mock
+    from types import SimpleNamespace
+    row={'ip':'192.0.2.1','port':22,'ws_port':8080}
+    ws=AsyncMock(return_value={'error':'not enrolled'})
+    tcp=AsyncMock(side_effect=asyncio.TimeoutError())
+    monkeypatch.setattr(cronjobs.ServerMonitor,'ws_send_command',ws)
+    monkeypatch.setattr(asyncio,'open_connection',tcp)
+    assert asyncio.run(cronjobs._heartbeat_signal(row)) is None
+    ws.assert_not_awaited()
+    monkeypatch.setattr(ipaddress,'ip_address',lambda ip:SimpleNamespace(is_global=True,is_multicast=False,is_reserved=False))
+    assert asyncio.run(cronjobs._heartbeat_signal(row)) is None
+    tcp.assert_not_awaited()
+    ws.return_value={'error':'timeout'}
+    assert asyncio.run(cronjobs._heartbeat_signal(row)) is False
+    tcp.side_effect=None
+    tcp.return_value=(None,Mock())
+    assert asyncio.run(cronjobs._heartbeat_signal(row)) is None
+    ws.return_value={'status':'Online'}
+    assert asyncio.run(cronjobs._heartbeat_signal(row)) is True

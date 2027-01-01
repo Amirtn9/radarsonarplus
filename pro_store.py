@@ -287,9 +287,12 @@ class ProStore:
         cur.execute('''INSERT INTO pro_server_monitor_state(owner_id,server_id)
             VALUES(%s,%s) ON CONFLICT(owner_id,server_id) DO NOTHING''',(owner,sid))
         cur.execute('''SELECT consecutive_failures,last_status,generation,
+            NOW() AS observed_at,
+            (SELECT opened_at FROM pro_incidents WHERE owner_id=%s AND resource_type='server'
+                AND resource_id=%s AND kind='server_down' AND status<>'resolved') AS outage_at,
             (SELECT server_failure_threshold FROM pro_preferences WHERE owner_id=%s) AS threshold
             FROM pro_server_monitor_state WHERE owner_id=%s AND server_id=%s FOR UPDATE''',
-            (owner,owner,sid))
+            (owner,sid,owner,owner,sid))
         previous=cur.fetchone()
         if not previous:raise ValueError('Server monitor state unavailable')
         threshold = previous.get('threshold') or threshold
@@ -326,6 +329,16 @@ class ProStore:
                     message += f'\nجزئیات آخرین بررسی: {reason}'
             else:
                 message = f'✅ اتصال سرور دوباره برقرار شد\n{server_label}'
+            observed=previous.get('observed_at')
+            if observed:
+                from zoneinfo import ZoneInfo
+                stamp=observed.astimezone(ZoneInfo('Asia/Tehran')).strftime('%Y-%m-%d %H:%M:%S')
+                incident_generation=generation if event=='failure' else generation-1
+                message+=f'\nزمان ثبت (تهران): {stamp}\nشناسه اختلال: {sid}-{incident_generation}'
+                if event=='recovery' and previous.get('outage_at'):
+                    elapsed=max(0,int((observed-previous['outage_at']).total_seconds()))
+                    minutes,seconds=divmod(elapsed,60)
+                    message+=f'\nاز تشخیص قطعی تا بازیابی: {minutes} دقیقه و {seconds} ثانیه'
             cur.execute('''INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
                 SELECT %s,%s,%s,%s
                 WHERE COALESCE((SELECT CASE WHEN %s THEN notify_server_down

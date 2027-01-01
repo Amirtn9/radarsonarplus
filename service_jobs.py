@@ -20,10 +20,18 @@ _running=False
 def claim_notifications(db, limit=30):
     """Short lease lets interrupted workers be retried after restart."""
     with db.get_connection() as (conn,cur):
-        cur.execute("""SELECT id,owner_id,event_type,event_key,message,attempts FROM pro_notification_outbox
+        cur.execute("""SELECT id,owner_id,event_type,event_key,message,attempts FROM pro_notification_outbox o
            WHERE sent_at IS NULL AND skipped_at IS NULL AND dead_at IS NULL
              AND next_attempt_at<=NOW() AND (claimed_until IS NULL OR claimed_until<NOW())
-           ORDER BY id FOR UPDATE SKIP LOCKED LIMIT %s""",(max(1,min(50,int(limit))),))
+             AND (o.event_key NOT LIKE 'server:%%' OR NOT EXISTS (
+                 SELECT 1 FROM pro_notification_outbox older
+                 WHERE older.owner_id=o.owner_id AND older.id<o.id
+                   AND older.sent_at IS NULL AND older.skipped_at IS NULL AND older.dead_at IS NULL
+                   AND older.event_key LIKE 'server:%%'
+                   AND split_part(older.event_key,':',2)=split_part(o.event_key,':',2)))
+           ORDER BY CASE WHEN event_type IN ('server_down','recovery','config_down','config_recovery','service_failure','service_recovery')
+                          AND created_at>NOW()-INTERVAL '2 minutes' THEN 0 ELSE 1 END,id
+           FOR UPDATE SKIP LOCKED LIMIT %s""",(max(1,min(50,int(limit))),))
         rows=[dict(r) for r in cur.fetchall()]
         for r in rows:
             cur.execute("""UPDATE pro_notification_outbox SET claimed_until=NOW()+INTERVAL '120 seconds'
