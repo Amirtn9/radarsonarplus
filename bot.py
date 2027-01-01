@@ -240,6 +240,8 @@ def main():
                                     job_kwargs={'max_instances':1,'coalesce':True})
         app.job_queue.run_repeating(fleet_heartbeat_job, interval=90, first=45,
                                     job_kwargs={'max_instances':1,'coalesce':True})
+        from network_diagnostics import icmp_job
+        app.job_queue.run_repeating(icmp_job,interval=30,first=25,job_kwargs={'max_instances':1,'coalesce':True})
         from service_jobs import service_check_job, flush_notifications
         # A slow uptime probe or retention sweep must not delay queued alerts.
         app.job_queue.run_repeating(flush_notifications, interval=3, first=5,

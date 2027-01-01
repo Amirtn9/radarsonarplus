@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 32
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 33
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -2172,3 +2172,73 @@ def test_dns_errors_separate_from_service_health(isolated_database,monkeypatch):
     up,=claim_notifications(db)
     assert up['event_type']=='service_dns_recovery'
     assert db.execute("SELECT status FROM pro_incidents",fetch='one')['status']=='resolved'
+
+
+def test_periodic_icmp_consent_and_loss(isolated_database,monkeypatch):
+    import network_diagnostics as diag
+    import ip_reputation
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from control_api import policy_router
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture'),(902,'Other')")
+    aid=db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_cert_pem,agent_token)
+        VALUES('192.0.2.1',22,8080,'fixture','fixture') RETURNING id""",fetch='one')['id']
+    sid=db.execute("""INSERT INTO servers(owner_id,ip,port,ws_port,agent_id,name,last_status)
+        VALUES(901,'192.0.2.1',22,8080,%s,'Edge','Online') RETURNING id""",(aid,),fetch='one')['id']
+    async def guarded(fn):
+        return fn()
+    uid=901
+    app=FastAPI()
+    app.include_router(policy_router(ProStore(db),lambda:uid,guarded))
+    url=f'/api/control/servers/{sid}/icmp'
+    data=dict(enabled=True,target='192.0.2.1',confirmed=True)
+    calls=[]
+    def probe(ip,**kwargs):
+        calls.append(ip)
+        return True,dict(target=ip,complete=probe.complete,nodes=[
+            dict(state='reachable',other=0,received=4-probe.lost,timeouts=probe.lost) for _ in range(3)])
+    monkeypatch.setattr(diag,'query_ping',probe)
+    def due():
+        db.execute("UPDATE sonar_icmp_policy SET due=NOW()-INTERVAL '1 second'")
+        job,=diag.claim_icmp(db)
+        assert not diag.claim_icmp(db)
+        return job
+    with TestClient(app) as client:
+        assert not diag.claim_icmp(db)
+        assert client.put(url,json=data).status_code==400
+        monkeypatch.setattr(ip_reputation,'public_ip',lambda x:x)
+        monkeypatch.setattr(diag,'public_ip',lambda x:x)
+        uid=902
+        assert client.put(url,json=data).status_code==404
+        uid=901
+        assert client.put(url,json=dict(data,confirmed=False)).status_code==400
+        assert client.put(url,json=dict(data,target='192.0.2.2')).status_code==400
+        assert client.put(url,json=data).status_code==200
+        job=due()
+        assert client.put(url,json={'enabled':False}).status_code==200
+        diag.check_icmp(db,job)
+        assert not calls
+        assert client.put(url,json=data).status_code==200
+        for complete,lost in [(True,2),(False,2),(True,2)]:
+            probe.complete,probe.lost=complete,lost
+            diag.check_icmp(db,due())
+        assert not db.execute('SELECT id FROM pro_notification_outbox',fetch='one')
+        for lost in (2,2,0,0):
+            probe.lost=lost
+            diag.check_icmp(db,due())
+        assert client.get(url).json()['loss']==0
+        assert [r['event_type'] for r in db.execute('SELECT event_type FROM pro_notification_outbox ORDER BY id',fetch='all')]==['quality_high','quality_recovery']
+        assert db.get_server_by_id(sid)['last_status']=='Online'
+        def revoke_during_request(ip,**kwargs):
+            assert client.put(url,json={'enabled':False}).status_code==200
+            assert client.put(url,json=data).status_code==200
+            return probe(ip,**kwargs)
+        monkeypatch.setattr(diag,'query_ping',revoke_during_request)
+        diag.check_icmp(db,due())
+        assert client.get(url).json()['measured'] is None
+        db.execute("UPDATE servers SET ip='192.0.2.2' WHERE id=%s",(sid,))
+        assert not client.get(url).json()['enabled']

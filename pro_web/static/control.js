@@ -49,6 +49,21 @@
   p.append(el('p','در حالت تعمیرات، داده و تغییر وضعیت ثبت می‌شوند و هشدار منابع و قطعی ارسال نمی‌شود.'));
   p.append(button('چرخش توکن VPS و بازنصب امن Agent',async()=>{if(!await window.SonarUI.confirm('Agent با SSH تأییدشده بازنصب و دوباره راه‌اندازی می‌شود. توکن فقط پس از آزمون موفق WSS ثبت می‌شود. ادامه؟'))return;await jsonPost('/api/operations/server/'+sid+'/agent/rotate-token',{confirmed:true});toast('در صف بازنصب امن قرار گرفت؛ نتیجه را در سابقه نصب بررسی کنید.');}));
   for(const [minutes,title] of [[30,'توقف هشدار برای ۳۰ دقیقه'],[0,'پایان تعمیرات']])p.append(button(title,async()=>{const reason=await window.SonarUI.ask('دلیل تغییر حالت تعمیرات:');if(!reason)return;await jsonPost('/api/control/servers/'+sid+'/maintenance',{minutes,reason});toast('حالت تعمیرات ذخیره شد');}));
+  const icmpUrl='/api/control/servers/'+sid+'/icmp';
+  const box=el('div');p.append(box);
+  request(icmpUrl).then(data=>{
+   const display=()=>{
+    box.replaceChildren(el('p',data.enabled?'پایش دوره‌ای ICMP فعال است':'پایش دوره‌ای ICMP غیرفعال است'));
+    if(data.enabled && data.measured)box.append(el('p','آخرین بررسی: '+new Date(data.measured).toLocaleString('fa-IR')+' | بی‌پاسخی ICMP: '+(data.loss==null?'نامشخص':data.loss+'%')));
+    if(data.can_manage)box.append(button(data.enabled?'لغو پایش Check-Host':'فعال‌سازی پایش Check-Host',async()=>{
+     const enabled=!data.enabled;
+     if(enabled&&!await window.SonarUI.confirm('آدرس '+data.target+' هر ۱۰ دقیقه یا با فاصله بیشتر برای بررسی ICMP به Check-Host ارسال می‌شود. هر زمان می‌توانید آن را لغو کنید. فعال شود؟'))return;
+     const saved=await request(icmpUrl,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled,confirmed:enabled,target:data.target})});
+     data.enabled=saved.enabled;data.measured=null;display();
+    }));
+   };
+   display();
+  }).catch(()=>{box.textContent='وضعیت پایش ICMP در دسترس نیست.';});
   const quality=el('p','در حال دریافت کیفیت ارتباط…');
   p.append(quality);
   request('/api/control/servers/'+sid+'/quality').then(data=>{

@@ -134,6 +134,12 @@ def destructive_request(request):
     return (request.method=='DELETE' and (path=='/api/admin/logs' or path.startswith('/api/services/')) or
             request.method=='POST' and (path in ('/api/control/workspaces/transfer','/api/web/logout-all','/api/admin/logs/purge','/api/admin/ip-provider-keys') or path.startswith('/api/operations/') and (path.endswith('/delete') or path.endswith('/rotate-token'))))
 
+class IcmpConsent(BaseModel):
+    enabled:bool=Field(strict=True)
+    confirmed:bool=Field(default=False,strict=True)
+    target:str|None=None
+
+
 class ServerThresholds(BaseModel):
     model_config={'extra':'forbid'}
     cpu_threshold:int|None=Field(default=None,strict=True,ge=1,le=100)
@@ -153,6 +159,47 @@ def policy_router(store,actor,guarded):
     api=APIRouter(prefix='/api/control')
     mapping={'interval_seconds':'observation_interval_seconds','cpu_threshold':'cpu_threshold','ram_threshold':'ram_threshold',
              'disk_threshold':'disk_threshold','cooldown_seconds':'resource_cooldown_seconds'}
+    @api.get('/servers/{sid}/icmp')
+    async def icmp_status(sid:int,uid:int=Depends(actor)):
+        def read():
+            owner=store.workspace(uid)
+            row=store.db.execute("""SELECT s.ip AS target,p.server_id IS NOT NULL AS enabled,p.loss,p.measured
+                FROM servers s LEFT JOIN sonar_icmp_policy p ON p.server_id=s.id AND p.owner_id=s.owner_id
+                WHERE s.id=%s AND s.owner_id=%s""",(sid,owner),fetch='one')
+            if not row:
+                raise HTTPException(status_code=404,detail='سرور پیدا نشد')
+            return dict(row,can_manage=owner==uid)
+        return await guarded(read)
+
+    @api.put('/servers/{sid}/icmp')
+    async def set_icmp(sid:int,body:IcmpConsent,uid:int=Depends(actor)):
+        def write():
+            from ip_reputation import public_ip
+            owner=store.workspace(uid)
+            store.require(uid,owner,write=body.enabled)
+            if owner!=uid:
+                raise PermissionError()
+            with store.db.get_connection() as (conn,cur):
+                cur.execute("""SELECT s.ip,s.is_active,EXISTS(SELECT 1 FROM agent_nodes a
+                    WHERE a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
+                    AND a.agent_token<>'' AND a.agent_cert_pem<>'') enrolled
+                    FROM servers s WHERE s.id=%s AND s.owner_id=%s FOR UPDATE""",(sid,owner))
+                server=cur.fetchone()
+                if not server:
+                    raise HTTPException(status_code=404,detail='سرور پیدا نشد')
+                if body.enabled:
+                    if not (body.confirmed and body.target==server['ip'] and server['is_active'] and server['enrolled'] and public_ip(server['ip'])):
+                        raise HTTPException(status_code=400,detail='تأیید ارسال، سرور فعال، IP عمومی و Agent ثبت‌شده لازم است')
+                    cur.execute("""INSERT INTO sonar_icmp_policy(server_id,owner_id,target)
+                        VALUES(%s,%s,%s) ON CONFLICT DO NOTHING""",(sid,owner,server['ip']))
+                else:
+                    cur.execute('DELETE FROM sonar_icmp_policy WHERE server_id=%s AND owner_id=%s',(sid,owner))
+                cur.execute("""INSERT INTO pro_audit(owner_id,actor_id,event,target,detail)
+                    VALUES(%s,%s,'server.icmp',%s,%s)""",(owner,uid,str(sid),'enabled' if body.enabled else 'revoked'))
+                conn.commit()
+            return {'enabled':body.enabled}
+        return await guarded(write)
+
     @api.get('/servers/{sid}/quality')
     async def server_quality(sid:int,uid:int=Depends(actor)):
         def read():

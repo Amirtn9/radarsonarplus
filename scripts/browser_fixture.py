@@ -88,6 +88,8 @@ def main(port):
         billing_delivery.worker=idle_billing
         service_jobs.web_worker=idle
         service_jobs.web_heartbeat_worker=idle
+        import network_diagnostics
+        network_diagnostics.icmp_worker=idle
         service_jobs.web_notification_worker=idle_billing
         async def synthetic_observations(db,stop):
             import asyncio

@@ -128,3 +128,112 @@ def format_ping(data, *, iran_only=False):
     if not data['complete']:
         lines.append('⚠️ گزارش جزئی است؛ بعضی نقاط هنوز پاسخ نداده‌اند.')
     return '\n'.join(lines)
+
+
+def scheduled_loss(data):
+    """Pool only complete, multi-vantage ICMP observations, never infer host state."""
+    if not isinstance(data,dict) or data.get('complete') is not True:
+        return None
+    nodes=data.get('nodes')
+    if not isinstance(nodes,list) or len(nodes)<3:
+        return None
+    sent=missed=0
+    for node in nodes:
+        if not isinstance(node,dict) or node.get('state') not in ('reachable','timeout') or node.get('other')!=0:
+            return None
+        ok,lost=node.get('received'),node.get('timeouts')
+        if any(type(n) is not int or n<0 for n in (ok,lost)) or not 3<=ok+lost<=20:
+            return None
+        sent+=ok+lost
+        missed+=lost
+    return round(100*missed/sent,1)
+
+
+_ICMP_ELIGIBLE="""FROM sonar_icmp_policy p JOIN servers s ON s.id=p.server_id
+    AND s.owner_id=p.owner_id AND s.ip=p.target JOIN agent_nodes a ON a.id=s.agent_id
+    AND a.ip=s.ip AND a.ws_port=s.ws_port AND a.ssh_port=s.port
+    WHERE s.is_active=1 AND a.agent_cert_pem<>'' AND a.agent_token<>''
+    AND (s.maintenance_until IS NULL OR s.maintenance_until<=NOW())
+    AND sonar_monitor_allowed(s.owner_id,'servers',s.id)
+    AND sonar_monitor_allowed(s.owner_id,'agents',s.id)"""
+
+
+def claim_icmp(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("""WITH selected AS (SELECT p.server_id """+_ICMP_ELIGIBLE+"""
+            AND p.due<=NOW() ORDER BY p.due,p.server_id LIMIT 2 FOR UPDATE OF p SKIP LOCKED)
+            UPDATE sonar_icmp_policy p SET due=NOW()+GREATEST(600,sonar_min_interval(p.owner_id))*INTERVAL '1 second'
+            FROM selected WHERE selected.server_id=p.server_id RETURNING p.*""")
+        rows=cur.fetchall()
+        conn.commit()
+        return rows
+
+
+def check_icmp(db,row):
+    from logging_config import redact
+    sid,owner=row['server_id'],row['owner_id']
+    target=public_ip(row['target'])
+    if not target or not db.check_access(owner)[0]:
+        return
+    query="SELECT s.name,p.*,p.measured>NOW()-2*GREATEST(600,sonar_min_interval(p.owner_id))*INTERVAL '1 second' AS fresh "+_ICMP_ELIGIBLE+" AND p.server_id=%s AND p.owner_id=%s AND p.target=%s AND p.consent_at=%s AND p.due=%s"
+    args=(sid,owner,row['target'],row['consent_at'],row['due'])
+    if not db.execute(query,args,fetch='one'):
+        return
+    ok,data=query_ping(target,max_nodes=5,budget=12)
+    loss=scheduled_loss(data) if ok and isinstance(data,dict) and data.get('target')==target else None
+    with db.get_connection() as (conn,cur):
+        cur.execute(query+" AND p.due>NOW() FOR UPDATE OF p",args)
+        current=cur.fetchone()
+        if not current:
+            conn.commit()
+            return
+        old=current['streak'] if current['fresh'] else 0
+        streak=0
+        if loss is not None:
+            if loss>=25:
+                streak=min(2,max(0,old)+1)
+            elif loss<=10:
+                streak=max(-2,min(0,old)-1)
+        alerted=current['alerted']
+        if streak==2 or streak==-2:
+            alerted=streak==2
+        cur.execute("""UPDATE sonar_icmp_policy SET measured=NOW(),loss=%s,streak=%s,alerted=%s
+            WHERE server_id=%s""",(loss,streak,alerted,sid))
+        if alerted!=current['alerted']:
+            phase='high' if alerted else 'recovery'
+            title='⚠️ افزایش بی‌پاسخی ICMP' if alerted else '✅ بهبود پاسخ ICMP'
+            name=' '.join(redact(str(current['name'])).split())[:100]
+            message=f'{title}\n{name} (#{sid}) | Check-Host\nبی‌پاسخی: {loss:g}% در آخرین نمونه\nفیلتر ICMP هم می‌تواند باعث بی‌پاسخی شود.'
+            cur.execute("""INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+                VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING""",
+                (owner,f"quality:{sid}-icmp:{row['due'].isoformat()}",'quality_'+phase,message))
+        conn.commit()
+
+
+async def icmp_job(context=None,db=None):
+    import asyncio
+    import logging
+    if db is None:
+        from database import Database
+        db=Database()
+    async def run(row):
+        try:
+            await asyncio.to_thread(check_icmp,db,row)
+        except Exception as exc:
+            logging.getLogger(__name__).warning('ICMP measurement unavailable: %s',type(exc).__name__)
+    rows=await asyncio.to_thread(claim_icmp,db)
+    await asyncio.gather(*(run(row) for row in rows))
+
+
+async def icmp_worker(db,stop):
+    import asyncio
+    import logging
+    while not stop.is_set():
+        try:
+            await icmp_job(db=db)
+        except Exception as exc:
+            logging.getLogger(__name__).warning('ICMP queue unavailable: %s',type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(),timeout=30)
+        except asyncio.TimeoutError:
+            pass

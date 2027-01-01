@@ -85,6 +85,26 @@ def install_schema(db=None):
         conn.commit()
 
 
+def install_icmp_policy(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("""CREATE TABLE IF NOT EXISTS sonar_icmp_policy(
+            server_id BIGINT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+            owner_id BIGINT NOT NULL, target TEXT NOT NULL, consent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            due TIMESTAMPTZ NOT NULL DEFAULT NOW(), measured TIMESTAMPTZ, loss REAL,
+            streak SMALLINT NOT NULL DEFAULT 0, alerted BOOLEAN NOT NULL DEFAULT FALSE);
+            CREATE INDEX IF NOT EXISTS sonar_icmp_due ON sonar_icmp_policy(due);
+            CREATE OR REPLACE FUNCTION sonar_clear_icmp() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+            BEGIN
+                DELETE FROM sonar_icmp_policy WHERE server_id=OLD.id;
+                RETURN NEW;
+            END; $$;
+            DROP TRIGGER IF EXISTS sonar_icmp_reset ON servers;
+            CREATE TRIGGER sonar_icmp_reset AFTER UPDATE OF owner_id,ip,agent_id ON servers
+            FOR EACH ROW WHEN (OLD.owner_id IS DISTINCT FROM NEW.owner_id OR OLD.ip IS DISTINCT FROM NEW.ip
+                OR OLD.agent_id IS DISTINCT FROM NEW.agent_id) EXECUTE FUNCTION sonar_clear_icmp()""")
+        conn.commit()
+
+
 def install_dns_state(db):
     with db.get_connection() as (conn,cur):
         cur.execute("""ALTER TABLE pro_services
