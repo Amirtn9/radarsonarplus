@@ -196,6 +196,11 @@ def _deploy(monitor, db, ip, port, user, password, ws_port, progress=None, agent
     def run(command, timeout=120):
         return monitor._run_ssh_command(ip, port, user, password, privileged_script(command), timeout)
 
+    notify=progress
+    def progress(stage,details):
+        log.info('agent_install stage=%s',stage)
+        if notify:notify(stage,details)
+
     previous_venv = None
     backup_path = None
     def fail(message):
@@ -346,6 +351,11 @@ def _deploy(monitor, db, ip, port, user, password, ws_port, progress=None, agent
                'SONAR_AGENT_TLS_CERT': '/etc/sonar-agent/tls.crt',
                'SONAR_AGENT_TLS_KEY': '/etc/sonar-agent/tls.key',
                'SONAR_AGENT_WORK_DIR': '/var/lib/sonar-agent/xray_workspace'}
+    if 'SONAR_AGENT_EXPECTED_STATUS' in os.environ:
+        expected=os.environ['SONAR_AGENT_EXPECTED_STATUS'].strip()
+        if expected and not re.fullmatch(r'2[0-9]{2}',expected):
+            return fail('INVALID_EXPECTED_STATUS: expected a 2xx status')
+        managed['SONAR_AGENT_EXPECTED_STATUS']=expected
     for name in ('SONAR_XRAY_URL', 'SONAR_XRAY_SHA256'):
         if os.getenv(name):
             value = os.environ[name]

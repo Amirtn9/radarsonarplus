@@ -117,8 +117,31 @@ async function prepareMiniAppSession(){
  cookieAuth=false;
 }
 function setStatus(text,good=true){if($('side-state').textContent!==text)$('side-state').textContent=text;const top=$('topbar-status');if(top){if(top.textContent!==text)top.textContent=text;top.classList.toggle('is-error',!good);}const dot=document.querySelector?.('.statusdot');if(dot?.style)dot.style.background=good?'#47d7a0':'#ff7887';}
-function renderSummary(data){$('srv').textContent=`${data.servers.active}/${data.servers.total}`;$('cfg').textContent=`${data.configs.healthy}/${data.configs.total}`;$('inc').textContent=data.incidents;$('service-up').textContent=`${data.services?.up??0}/${data.services?.total??0}`;$('last-test').textContent='آخرین تست ثبت‌شده: '+(data.last_test_at?new Date(window.SonarTelemetry?.time(data.last_test_at)||data.last_test_at).toLocaleString('fa-IR'):'هنوز داده‌ای وجود ندارد');}
-async function summary(){renderSummary(await request('/api/summary'));}
+function updateAlarm(count){
+ const bell=$('alarm-bell'),badge=$('alarm-count');
+ if(!bell||!badge)return;
+ badge.textContent=Number.isSafeInteger(count)&&count>=0?String(count):'؟';
+ bell.setAttribute('aria-label','هشدارهای رفع‌نشده '+badge.textContent);
+}
+$('alarm-bell')?.addEventListener('click',()=>{
+ viewPositions.delete('incidents');
+ if(state.tab==='incidents'){
+  state.search='';state.index=1;state.incidentStatus='unresolved';state.incidentFilters=incidentDefaults();
+  $('search').value='';loadList().catch(e=>toast(e.message));
+ }else tabClick('incidents');
+});
+async function refreshAlarm(){
+ if(!panelAuthenticated||document.hidden)return;
+ const workspace=activeWorkspace;
+ try{const data=await request('/api/summary');if(activeWorkspace===workspace)updateAlarm(data.incidents);}
+ catch{if(activeWorkspace===workspace)updateAlarm(null);}
+}
+window.setInterval?.(refreshAlarm,60000);
+function renderSummary(data){updateAlarm(data.incidents);$('srv').textContent=`${data.servers.active}/${data.servers.total}`;$('cfg').textContent=`${data.configs.healthy}/${data.configs.total}`;$('inc').textContent=data.incidents;$('service-up').textContent=`${data.services?.up??0}/${data.services?.total??0}`;$('last-test').textContent='آخرین تست ثبت‌شده: '+(data.last_test_at?new Date(window.SonarTelemetry?.time(data.last_test_at)||data.last_test_at).toLocaleString('fa-IR'):'هنوز داده‌ای وجود ندارد');}
+async function summary(){
+ const workspace=activeWorkspace,data=await request('/api/summary');
+ if(workspace===activeWorkspace)renderSummary(data);
+}
 async function loadDashboardRoutes(){
  const panel=$('dashboard-route-panel'),host=$('dashboard-route-status');if(!panel||!host||!state.admin)return;
  panel.hidden=false;host.replaceChildren(elem('p','در حال دریافت وضعیت مسیرهای سالم...','muted'));
@@ -622,8 +645,9 @@ window.setInterval?.(()=>{if(state.tab==='overview'&&document.visibilityState===
 let liveSource=null;
 window.SonarLive={connect(){
  if(liveSource)liveSource.close();
+ updateAlarm(null);void refreshAlarm();
  if(!cookieAuth||typeof EventSource==='undefined')return;
  liveSource=new EventSource('/api/events'+(activeWorkspace?'?owner='+encodeURIComponent(activeWorkspace):''));
- liveSource.addEventListener('summary',event=>{try{if(state.tab==='overview')renderSummary(JSON.parse(event.data));}catch{}});
+ liveSource.addEventListener('summary',event=>{if(event.target!==liveSource)return;try{const data=JSON.parse(event.data);if(state.tab==='overview')renderSummary(data);else updateAlarm(data.incidents);}catch{}});
  liveSource.onerror=()=>{if(!panelAuthenticated)liveSource.close();};
 }};

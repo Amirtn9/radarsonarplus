@@ -4,6 +4,9 @@ Checks are applied to ConversationHandler children as well as regular handlers.
 The database queries are performed off the asyncio event loop.
 """
 import asyncio
+import hashlib
+import secrets
+import time
 from telegram_safety import safe_callback_answer
 import logging
 import re
@@ -116,9 +119,41 @@ async def _is_allowed(update, callback):
         return False
 
 
-class SecureCallbackQueryHandler(CallbackQueryHandler):
+_TRACE_KEY = secrets.token_bytes(32)
+
+
+def _route_trace(handler, update):
+    # Correlate a sequence only within this process. Never log message data.
+    uid = getattr(getattr(update, 'effective_user', None), 'id', None)
+    key = hashlib.blake2s(str(uid).encode(), key=_TRACE_KEY, digest_size=8).hexdigest()
+    name = getattr(handler.callback, '__name__', 'handler')
+    data = getattr(getattr(update, 'callback_query', None), 'data', None)
+    route = name
+    if isinstance(data, str) and re.fullmatch(r'fleet_(?:manage|apply|pick_\d+|versions|install_(?:prepare|stored|automatic))', data):
+        route = re.sub(r'\d+$', 'id', data)
+    return key,route,secrets.token_hex(5)
+
+
+class _TraceHandler:
     async def handle_update(self, update, application, check_result, context):
+        session,route,event = _route_trace(self,update)
+        start = time.monotonic()
+        log.info('ui_start session=%s event=%s route=%s',session,event,route)
+        outcome='returned'
+        try:
+            return await self._authorized_update(update,application,check_result,context)
+        except (Exception,asyncio.CancelledError) as exc:
+            outcome=type(exc).__name__
+            raise
+        finally:
+            log.info('ui_end session=%s event=%s route=%s result=%s elapsed_ms=%d',
+                     session,event,route,outcome,(time.monotonic()-start)*1000)
+
+
+class SecureCallbackQueryHandler(_TraceHandler, CallbackQueryHandler):
+    async def _authorized_update(self, update, application, check_result, context):
         if not await _is_allowed(update, self.callback):
+            log.warning("ui_denied session=%s route=%s",*_route_trace(self,update)[:2])
             if update.callback_query:
                 await safe_callback_answer(update.callback_query, '⛔ دسترسی مجاز نیست.', show_alert=True)
             return None
@@ -129,9 +164,10 @@ class SecureCallbackQueryHandler(CallbackQueryHandler):
             ACTOR_ID.reset(token)
 
 
-class SecureMessageHandler(MessageHandler):
-    async def handle_update(self, update, application, check_result, context):
+class SecureMessageHandler(_TraceHandler, MessageHandler):
+    async def _authorized_update(self, update, application, check_result, context):
         if not await _is_allowed(update, self.callback):
+            log.warning("ui_denied session=%s route=%s",*_route_trace(self,update)[:2])
             if update.effective_message:
                 await update.effective_message.reply_text('⛔ دسترسی مجاز نیست.')
             return None
@@ -142,9 +178,10 @@ class SecureMessageHandler(MessageHandler):
             ACTOR_ID.reset(token)
 
 
-class SecureCommandHandler(CommandHandler):
-    async def handle_update(self, update, application, check_result, context):
+class SecureCommandHandler(_TraceHandler, CommandHandler):
+    async def _authorized_update(self, update, application, check_result, context):
         if not await _is_allowed(update, self.callback):
+            log.warning("ui_denied session=%s route=%s",*_route_trace(self,update)[:2])
             if update.effective_message:
                 await update.effective_message.reply_text('⛔ دسترسی مجاز نیست.')
             return None

@@ -98,6 +98,7 @@ def install_modules(monkeypatch, events):
            install_reliability_schema=lambda db:events.append("log_reliability"))
     module("monitor_fleet", install_schema=lambda db: events.append("monitor_fleet"),
            install_grant_schema=lambda db: events.append("agent_install_grants"),
+           install_server_cleanup=lambda db: events.append("server_cleanup"),
            install_maintenance_schema=lambda db: events.append("fleet_maintenance_and_ping"),
            install_job_schema=lambda db: events.append("monitor_fleet_jobs"))
     module("web_agent_jobs", install_schema=lambda db: events.append("web_agent_jobs"),
@@ -116,13 +117,13 @@ def test_bot_and_web_share_one_versioned_migration_ledger(monkeypatch):
         "pro_store", "enterprise_services", "enterprise_runtime",
         "subscription_health", "web_login", "monitor_fleet",
         "monitor_fleet_jobs", "agent_traffic", "service_monitor", "web_agent_jobs", "config_alerts", "log_management", "log_reliability", "web_login_security", "billing", "independent_quotas", "account_controls", "product_workflows", "web_session_columns", "operational_history", "config_catalog", "server_alert_preferences",
-        "config_observation_reliability", "financial_event_dates", "scoped_config_identity", "workspace_plan_entitlement", "agent_install_grants", "server_resource_thresholds", "heartbeat_state", "path_quality", "service_dns_state", "icmp_policy", "config_speed_state", "regional_dns", "fleet_maintenance_and_ping",
+        "config_observation_reliability", "financial_event_dates", "scoped_config_identity", "workspace_plan_entitlement", "agent_install_grants", "server_resource_thresholds", "heartbeat_state", "path_quality", "service_dns_state", "icmp_policy", "config_speed_state", "regional_dns", "fleet_maintenance_and_ping", "server_cleanup",
     ]
     assert second == []
     assert events.count("recover_jobs") == 2
     assert len([event for event in events if event != "recover_jobs"]) == len(first)
     assert db.applied[1] == "core_schema"
-    assert len(db.applied) == 36
+    assert len(db.applied) == 37
     assert db.locked is False
     assert any("pg_advisory_lock" in sql for sql, _ in db.sql)
     assert any("pg_advisory_unlock" in sql for sql, _ in db.sql)

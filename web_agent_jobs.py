@@ -100,12 +100,14 @@ def mark(db, job_id, stage, state=None, error=None):
     # Store an allowlisted error label only: never record SSH passwords or output.
     import re
     cleaned = re.sub(r'[^A-Z0-9_]', '_', str(error or '').upper())[:72] if error else None
+    log.info('web_install job=%d stage=%s state=%s',int(job_id),stage,state or 'running')
     db.execute('''UPDATE web_agent_install_jobs SET stage=%s,
         state=COALESCE(%s,state),error_code=%s,updated_at=NOW() WHERE id=%s''',
         (str(stage)[:50],state,cleaned,int(job_id)))
 
 
 def process_one(db, job):
+    log.info('web_install_start job=%s server=%s',job['id'],job.get('server_id'))
     if job.get('missing'):
         mark(db,job['id'],'server_missing','failed','SERVER_NOT_FOUND');return
     from core import ServerMonitor,sec

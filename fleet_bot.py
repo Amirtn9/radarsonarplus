@@ -29,32 +29,33 @@ async def manage(update,context):
               COALESCE(f.enabled,FALSE) AS enabled,(f.approved_by IS NOT NULL) AS approved,
               COALESCE(f.relay_ready,FALSE) AS relay_ready,
               EXISTS(SELECT 1 FROM monitor_fleet_nodes offered WHERE offered.server_id=s.id AND offered.offered_by=s.owner_id AND offered.admin_only=FALSE) AS owner_opted_in
-            FROM servers s LEFT JOIN agent_nodes a ON a.ip=s.ip AND a.ssh_port=s.port
+            FROM servers s LEFT JOIN agent_nodes a ON a.id=s.agent_id AND a.ip=s.ip AND a.ssh_port=s.port AND a.ws_port=s.ws_port
             LEFT JOIN monitor_fleet_nodes f ON f.server_id=s.id
             WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
               AND ({INSTALL_SCOPE} OR EXISTS(SELECT 1 FROM monitor_fleet_nodes offered WHERE offered.server_id=s.id AND offered.offered_by=s.owner_id)
                    OR f.enabled=TRUE)
             ORDER BY CASE WHEN s.location_type='ir' THEN 0 ELSE 1 END,s.id LIMIT 250''',(int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID)),fetch='all')
         options={int(row['id']):dict(row) for row in rows or []}
-        offers=available_workspace_nodes(db,SUPER_ADMIN_ID,SUPER_ADMIN_ID)
-        return options,offers
-    options,offers=await run_sync(get)
+        return options
+    options=await run_sync(get)
     selected=context.user_data.get('fleet_checked')
     if selected is None:
-        selected=[int(item['id']) for item in offers if item['enabled']]
-        context.user_data['fleet_checked']=selected
+        selected=[]
+    selected=sorted(set(selected).intersection(list(options)[:40]))
+    context.user_data['fleet_checked']=selected
     buttons=[]
     for sid,item in list(options.items())[:40]:
         prefix='☑️' if sid in selected else '⬜️'
         region='IR' if item.get('location_type')=='ir' else 'EXT'
         state='TLS' if item.get('tls_enrolled') and item.get('token_configured') else 'NO-AGENT'
-        buttons.append([Button(f'{prefix} [{region}/{state}] {item["name"][:20]} • {str(item.get("ip",""))[:18]}',callback_data=f'fleet_pick_{sid}')])
+        enabled='🟢 ' if item.get('enabled') and item.get('approved') else ''
+        buttons.append([Button(f'{prefix} {enabled}[{region}/{state}] {item["name"][:20]} • {str(item.get("ip",""))[:18]}',callback_data=f'fleet_pick_{sid}')])
     buttons.extend([[Button('🔎 بررسی نسخه Agentها',callback_data='fleet_versions')],
                     [Button('✅ تأیید نودهای انتخاب‌شده',callback_data='fleet_apply')],
                     [Button('🧩 نصب Agent روی انتخاب‌ها',callback_data='fleet_install_prepare')],
                     [Button('🔙 بازگشت',callback_data='monitor_settings_panel')]])
     text=('🛰 **مدیریت Agentهای ایران و خارج**\n\n'
-          'مسیر اصلی همیشه سرور مرکزی است؛ Agentهای تأییدشده فقط هنگام خطای شبکه مسیر جایگزین می‌شوند.\n\n'
+          'ابتدا مسیر مرکزی بررسی می‌شود. پس از اختلال شبکه و موفقیت مسیر ایران، این مسیر تا سه ساعت اولویت دارد.\n\n'
           'نصب گروهی روی سرورهای مدیر اصلی و فضای کاری مشترک دارای دسترسی فنی مجاز است. اشتراک Agent با سایر حساب‌ها نیازمند پیشنهاد مالک است.\n\n'
           'نشان TLS یعنی گواهی/توکن ثبت شده است؛ NO-AGENT یعنی ابتدا نصب/تعمیر لازم است. انتخاب به‌تنهایی نصب یا تأیید ارتباط نیست.')
     if not options:text+='\n\nهیچ سرور فعالی در ایران یا خارج ثبت نشده است.'
@@ -107,7 +108,8 @@ async def dispatch(update,context):
             await q.edit_message_text('سروری انتخاب نشده است. به فهرست بازگردید.',reply_markup=Markup([[Button('🔙 فهرست',callback_data='fleet_manage')]]));return
         try:
             jobs=await run_sync(queue_installs,Database(),SUPER_ADMIN_ID,ids,mode)
-            await q.edit_message_text(f'⏳ {len(jobs)} درخواست نصب در صف ثبت شد.\n\nپیشرفت از طریق پنل وب قابل مشاهده است. نصب پس از بررسی واقعی WSS موفق اعلام می‌شود.',reply_markup=Markup([[Button('🔙 فهرست',callback_data='fleet_manage')]]))
+            context.user_data['fleet_checked']=[]
+            await q.edit_message_text(f'⏳ {len(jobs)} درخواست نصب در صف ثبت شد.\n\nشناسه عملیات: {", ".join(map(str,jobs))}\nپنل مدیر ← ایجنت‌های مانیتورینگ ← نصب چندتایی Agent ← آخرین عملیات نصب. نصب پس از بررسی واقعی WSS موفق اعلام می‌شود.',reply_markup=Markup([[Button('🔙 فهرست',callback_data='fleet_manage')]]))
         except PermissionError:
             await q.edit_message_text('❌ انتخاب مجاز نیست: سرور باید فعال، دارای منطقهٔ معتبر و در فضای دارای مجوز فنی باشد. مالک می‌تواند در ابزارهای پیشرفتهٔ سرور، مجوز نصب بدهد.',reply_markup=Markup([[Button('🔙 بازگشت',callback_data='fleet_manage')]]))
         except ValueError:

@@ -273,9 +273,17 @@
    if(!candidates.length)list.append(element('p','سرور فعالی برای نصب Agent ثبت نشده است.','muted'));
    for(const s of candidates){const label=element('label',null,'fleet-candidate');const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.value=String(s.id);
       const region=s.location_type==='ir'?'ایران':'خارج';label.append(checkbox,element('span',`${s.name} · ${region} · ${s.ip} · پورت ${s.ws_port}`));list.append(label);}
+   await refreshJobs();
+  }catch(err){byId('fleet-jobs').replaceChildren(element('p',err.message,'bad'));}
+ }
+ byId('reload-jobs')?.addEventListener('click',refreshJobs);
+ async function refreshJobs(){
+  if(!admin||document.hidden)return;
+  try{
+   const labels={queued:'در صف',running:'در حال نصب',failed:'ناموفق',needs_review:'نیاز به بررسی',completed:'تأیید شده'};
    const jobs=await request('/api/fleet/install/jobs');const out=byId('fleet-jobs');out.replaceChildren();
    if(!jobs.length)out.append(element('p','هنوز درخواست نصب جدیدی ثبت نشده است.','muted'));
-   for(const j of jobs.slice(0,15))out.append(element('article',`#${j.id} · سرور ${j.server_id} · پورت ${j.requested_port} · ${j.state} / ${j.stage} ${j.error_code||''}`,'fleet-result'));
+   for(const j of jobs)out.append(element('article',`#${j.id} · سرور ${j.server_id} · پورت ${j.requested_port} · ${labels[j.state]||j.state} / ${j.stage} ${j.error_code||''}`,'fleet-result'));
   }catch(err){byId('fleet-jobs').replaceChildren(element('p',err.message,'bad'));}
  }
  let maintaining=false;
@@ -330,7 +338,7 @@
  });
  const parent=window.SonarNext?.loadFleet;
  if(parent){window.SonarNext.loadFleet=async()=>{await Promise.all([parent(),loadInstall()]);};}
- setInterval(()=>{if(!document.hidden&&state.tab==='fleet'&&admin&&!maintaining&&!document.querySelector('#fleet-candidates input:checked'))loadInstall();},30000);
+ setInterval(()=>{if(!document.hidden&&state.tab==='fleet'&&admin&&!maintaining)refreshJobs();},30000);
 })();
 
 // Administrator-only measured WSS/SSH-relay traffic. No raw credentials exposed.

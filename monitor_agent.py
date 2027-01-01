@@ -770,7 +770,7 @@ def parse_xray_config(link):
 
         return None
     except Exception as e:
-        advanced_log(f"parse_xray_config error: {e}", "PARSE")
+        logger.warning("config_parse_failed type=%s",type(e).__name__)
         return None
 # 🔧 نسخه ۴.۳: تست‌ها با اولویت پایین اجرا می‌شوند.
 # روی نود ایران، xray و curl نباید با پروسه‌های مهم (ربات، دیتابیس، sshd)
@@ -996,6 +996,11 @@ def test_config_logic(outbound, dl_size_mb=0.5):
         # broken. Try independent HTTPS destinations within one bounded budget,
         # then reuse the successful destination for comparable latency samples.
         targets = list(_health_urls())
+        # Default is HTTP reachability. Operators may explicitly require one
+        # status when all measurement endpoints share that contract.
+        expected=os.getenv('SONAR_AGENT_EXPECTED_STATUS','').strip()
+        if expected and not re.fullmatch(r'2[0-9]{2}',expected):
+            return {'status':'Unknown','error_code':'INVALID_EXPECTED_STATUS','msg':'INVALID_EXPECTED_STATUS'}
         successful_target = None
         deadline = time.monotonic() + 36
         for attempt in range(8):
@@ -1010,25 +1015,29 @@ def test_config_logic(outbound, dl_size_mb=0.5):
             try:
                 cmd = _lowprio_prefix() + ["curl", "--disable", "--proxy", prox, "--noproxy", "",
                     "--silent", "--show-error", "--output", "/dev/null",
-                    "--write-out", "%{http_code} %{time_total}", "--connect-timeout", str(min(12,maximum)),
+                    "--write-out", "%{http_code} %{time_total} %{time_starttransfer}", "--connect-timeout", str(min(12,maximum)),
                     "--max-time", str(maximum), target_url]
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=maximum+2, check=False)
                 parts = res.stdout.split()
                 probes.append({'target':urllib.parse.urlsplit(target_url).hostname,
                                'http_status':parts[0] if parts else None,'curl_exit':res.returncode})
-                # v2rayN-style reachability: valid 2xx/3xx HTTPS responses
-                # establish traffic too; a site need not return exactly 204.
-                if res.returncode == 0 and len(parts) == 2 and parts[0].isdigit() and 200<=int(parts[0])<400:
+                if expected:probes[-1]['expected_status']=expected
+                if (res.returncode == 0 and len(parts) in (2,3) and parts[0].isdigit()
+                        and (parts[0]==expected if expected else 200<=int(parts[0])<400)):
                     latency = float(parts[1]) * 1000
                     if not math.isfinite(latency) or latency <= 0:
                         raise ValueError('Invalid measured latency')
+                    if len(parts)==3:
+                        first_byte=float(parts[2])*1000
+                        if math.isfinite(first_byte) and 0<first_byte<=latency:
+                            probes[-1]['ttfb_ms']=round(first_byte,2)
                     target_samples.setdefault(target_url,[]).append(latency)
                     # A site's own response time is not network jitter. Keep
                     # samples from one destination when failover is necessary.
                     pings=max(target_samples.values(),key=len)
                     successful_target = target_url
                 else:
-                    failure_codes.append(_curl_failure(res.returncode, parts[0] if parts else None))
+                    failure_codes.append(_curl_failure(res.returncode, parts[0] if parts else None) or 'HTTP_UNEXPECTED')
                     target_failures[target_url]=target_failures.get(target_url,0)+1
                     successful_target = target_url if target_failures[target_url]<2 else None
             except subprocess.TimeoutExpired:
@@ -1386,10 +1395,14 @@ Protocol:
                         await websocket.send(json.dumps({'error':'AGENT_BUSY','error_code':'AGENT_BUSY','status':'Unknown'}))
                         continue
                     try:
+                        probe_start=time.monotonic()
                         res = await loop.run_in_executor(
                             _get_test_executor(), test_config_logic, outbound, size
                         )
                     finally:semaphore.release()
+                    logger.info('config_probe status=%s samples=%d attempts=%d elapsed_ms=%d',
+                                res.get('status'),res.get('sample_count',0),len(res.get('probes') or []),
+                                (time.monotonic()-probe_start)*1000)
                     # attach extracted name if possible
                     try:
                         res['extracted_name'] = extract_name_from_link(link) or ''
@@ -1541,6 +1554,14 @@ if __name__ == "__main__":
     # حالت 1: اجرا به عنوان سرور وب‌سوکت
     # (اگر اولین آرگومان عددی باشد => پورت)
     if str(args.port).isdigit():
+        logger.setLevel(logging.INFO)
+        if not logger.handlers:
+            stream=logging.StreamHandler()
+            stream.setFormatter(logging.Formatter('%(levelname)s %(message)s'))
+            logger.addHandler(stream)
+            logger.propagate=False
+        logger.info('agent_start protocol=%s build=%s tls_configured=%s',
+                    AGENT_PROTOCOL, str(AGENT_BUILD)[:12],bool(os.getenv('SONAR_AGENT_TLS_CERT')))
         try:
             asyncio.run(start_server(int(args.port)))
         except KeyboardInterrupt:

@@ -11,6 +11,10 @@ function launch(uid=901){const data={auth_date:String(Math.floor(Date.now()/1000
   page.on('request',req=>{if(req.method()==='POST'&&req.url().includes('/api/operations/'))writes++;});
   await page.goto(base+'/#'+launch());await page.waitForFunction(()=>document.getElementById('topbar-status').textContent==='متصل');
   const seed=await page.evaluate(()=>jsonPost('/__fixture/incidents',{}));
+  await page.evaluate(()=>summary());
+  await page.waitForFunction(()=>Number(document.getElementById('alarm-count').textContent)>0);
+  await page.locator('#alarm-bell').click();
+  await page.waitForFunction(()=>state.tab==='incidents'&&state.incidentStatus==='unresolved');
   await page.goto(base+'/incidents?q=Synthetic%20incident');
   await page.locator('#list-content .item').first().waitFor();assert.equal(await page.locator('#list-content .item').count(),12);
   await page.locator('#next').click();await page.waitForFunction(()=>state.index===2&&document.getElementById('list-content').getAttribute('aria-busy')!=='true');
@@ -30,6 +34,10 @@ function launch(uid=901){const data={auth_date:String(Math.floor(Date.now()/1000
   await page.reload();await page.locator('#list-content .item').first().waitFor();assert.equal(await page.locator('#incident-severity').inputValue(),'critical');assert.equal(await page.locator('#incident-resource-id').inputValue(),String(seed.server_id));
   await page.locator('#incident-severity').selectOption('warning');await page.waitForURL(/severity=warning/);await page.goBack();await page.waitForFunction(()=>document.getElementById('incident-severity').value==='critical');
   for(const theme of ['dark','light'])for(const width of [320,390,820,1440]){await page.setViewportSize({width,height:1000});await page.evaluate(theme=>SonarTheme.set(theme),theme);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));await page.screenshot({path:process.env.SONAR_BROWSER_TEST_OUTPUT+`/incident-filters-${theme}-${width}.png`,fullPage:true});}
+  await page.evaluate(()=>summary());
+  await page.waitForFunction(()=>Number(document.getElementById('alarm-count').textContent)>0);
+  await page.locator('#alarm-bell').click();
+  await page.waitForFunction(()=>state.tab==='incidents'&&state.incidentStatus==='unresolved');
   await page.goto(base+'/incidents?q=Synthetic%20incident&severity=critical&page=999');
   await page.waitForFunction(()=>state.index===2&&document.getElementById('list-content').getAttribute('aria-busy')!=='true');
   assert.equal(await page.locator('#list-content .item').count(),1);assert.equal(new URL(page.url()).searchParams.get('page'),'2');

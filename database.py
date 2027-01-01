@@ -759,7 +759,7 @@ class Database:
 
     def delete_server(self, s_id, owner_id):
         owner_id = self.workspace_owner(owner_id)
-        self.execute('DELETE FROM servers WHERE id = %s AND owner_id = %s', (s_id, owner_id))
+        return bool(self.execute('DELETE FROM servers WHERE id = %s AND owner_id = %s RETURNING id', (s_id, owner_id), fetch='one'))
 
     def activate_monitor_node(self, sid, owner):
         owner = self.workspace_owner(owner)

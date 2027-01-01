@@ -138,3 +138,36 @@ def test_web_collector_persists_real_observations_without_bot(monkeypatch):
         assert observed[0][1]['cpu']==25
         assert probe.await_count==1
     asyncio.run(run())
+
+
+def test_login_page_not_a_204_and_ttfb_is_separate(tmp_path,monkeypatch):
+    import monitor_agent as agent
+    from types import SimpleNamespace
+    monkeypatch.setenv('SONAR_AGENT_EXPECTED_STATUS','204')
+    (tmp_path/'xray').touch()
+    (tmp_path/'geoip.dat').touch()
+    monkeypatch.setattr(agent,'WORK_DIR',str(tmp_path))
+    monkeypatch.setattr(agent,'XRAY_BIN',str(tmp_path/'xray'))
+    monkeypatch.setattr(agent,'check_port_open',lambda *a:True)
+    monkeypatch.setattr(agent,'_health_urls',lambda:('https://first.example/generate_204','https://second.example/generate_204'))
+    proc=SimpleNamespace(poll=lambda:None,kill=lambda:None,wait=lambda **kw:None)
+    monkeypatch.setattr(agent.subprocess,'Popen',lambda *a,**kw:proc)
+    def run(cmd,**kw):
+        status='200' if 'first.example' in cmd[-1] else '204'
+        return subprocess.CompletedProcess(cmd,0,stdout=status+' 0.150 0.040',stderr='')
+    monkeypatch.setattr(agent.subprocess,'run',run)
+    result=agent.test_config_logic({'protocol':'vless','settings':{},'streamSettings':{'security':'tls'}},0)
+    assert result['status']=='OK',result
+    assert result['latency_target']=='second.example'
+    assert result['ping']==150 and result['probes'][-1]['ttfb_ms']==40
+
+
+def test_route_trace_does_not_log_arbitrary_callback_data():
+    from secure_handlers import _route_trace
+    from types import SimpleNamespace as NS
+    handler=NS(callback=lambda:None)
+    def trace(data):
+        return _route_trace(handler,NS(effective_user=NS(id=901),callback_query=NS(data=data)))
+    a,b=trace('fleet_pick_123'),trace('fake-sensitive-input')
+    assert a[0]==b[0] and a[2]!=b[2] and a[1]=='fleet_pick_id'
+    assert 'fake-sensitive-input' not in str(b)

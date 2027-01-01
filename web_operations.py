@@ -395,8 +395,13 @@ def make_router(store,actor,guarded,admin_id):
             if not row:raise PermissionError('This server is not in your workspace')
             if row['name']!=body.confirm_name:raise ValueError('Server name confirmation does not match')
             # Compare the confirmed name and owner again in the mutation.
-            deleted=store.db.execute('DELETE FROM servers WHERE id=%s AND owner_id=%s AND name=%s RETURNING id',
+            try:
+                deleted=store.db.execute('DELETE FROM servers WHERE id=%s AND owner_id=%s AND name=%s RETURNING id',
                                 (server_id,owner,body.confirm_name),fetch='one')
+            except Exception as exc:
+                if getattr(exc,'pgcode',None)=='55006':
+                    raise HTTPException(status_code=409,detail='نصب Agent در حال اجراست. پس از پایان نصب دوباره تلاش کنید.') from None
+                raise
             if not deleted:raise ValueError('Server changed before deletion; confirm again')
         await guarded(remove)
         return {'ok':True,'server_id':server_id,'message':'Delete requested for workspace; all linked members are affected.'}

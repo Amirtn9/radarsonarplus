@@ -412,15 +412,15 @@ async def srv_multidel_confirm(update: Update, context: ContextTypes.DEFAULT_TYP
     deleted = 0
     for sid in list(selected):
         try:
-            db.delete_server(int(sid), uid)
-            deleted += 1
-        except Exception:
-            pass
+            if await run_sync(db.delete_server,int(sid),uid):
+                deleted += 1
+        except Exception as exc:
+            logger.warning('bulk_delete server=%s error=%s',sid,type(exc).__name__)
 
     context.user_data.pop('multidel_selected', None)
     scope = context.user_data.pop('multidel_scope', 'list_all')
     try:
-        await safe_answer(q, f"✅ {deleted} سرویس حذف شد", show_alert=True)
+        await safe_answer(q, f"حذف موفق {deleted} از {len(selected)}", show_alert=True)
     except Exception:
         pass
 
@@ -689,6 +689,24 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await deliver_plain_report(message,report,progress=wait_msg,operation=act)
         return
 
+    if act == 'del':
+        try:
+            removed=await run_sync(db.delete_server,sid,update.effective_user.id)
+        except Exception as exc:
+            logger.warning('server_delete server=%s error=%s',sid,type(exc).__name__)
+            await update.effective_message.reply_text('نصب Agent در حال اجراست. بعد از پایان نصب دوباره تلاش کنید.'
+                if getattr(exc,'pgcode',None)=='55006' else 'حذف سرور تأیید نشد. فهرست را تازه کنید.')
+            return
+        if not removed:
+            await update.effective_message.reply_text('سرور دیگر در این فضای کاری موجود نیست.')
+            return
+        try:
+            await safe_answer(update.callback_query, "✅ سرور با موفقیت حذف شد.")
+        except Exception:
+            pass
+        await list_groups_for_servers(update, context)
+        return
+
     if srv['password']:
         real_pass = sec.decrypt(srv['password'])
     else:
@@ -696,15 +714,7 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     loop = asyncio.get_running_loop()
 
-    if act == 'del':
-        db.delete_server(sid, update.effective_user.id)
-        try:
-            await safe_answer(update.callback_query, "✅ سرور با موفقیت حذف شد.")
-        except Exception:
-            pass
-        await list_groups_for_servers(update, context)
-
-    elif act == 'reboot':
+    if act == 'reboot':
         try:
             await safe_answer(update.callback_query, "⚠️ دستور ریبوت ارسال شد.")
         except Exception:

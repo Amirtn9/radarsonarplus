@@ -125,6 +125,10 @@ function launch(uid=901){
    await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
   }
   await page.evaluate(()=>tabClick('fleet'));
+  await page.locator('#reload-jobs').waitFor();
+  const jobs=page.waitForResponse(r=>r.url().includes('/api/fleet/install/jobs')&&r.ok());
+  await page.locator('#reload-jobs').click();
+  await jobs;
   await page.locator('#fleet-list .agent-card').filter({hasText:'Relay Stale'}).getByText('داده قدیمی',{exact:true}).first().waitFor();
   await context.setOffline(true);
   await page.locator('#fleet-list .agent-card').first().getByText('مرورگر آفلاین',{exact:true}).first().waitFor();

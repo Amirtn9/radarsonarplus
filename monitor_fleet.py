@@ -632,6 +632,8 @@ def job_state(db,job_id,stage,state=None,error_code=None):
     if error_code:
         error_code=str(error_code).split(':',1)[0][:60].upper()
         if not error_code.replace('_','').isalnum():error_code='INSTALL_FAILED'
+    logger.info('fleet_install job=%d stage=%s state=%s error=%s',
+        int(job_id),stage,state or 'running',error_code or '-')
     db.execute('''UPDATE monitor_fleet_install_jobs SET stage=%s,
        state=COALESCE(%s,state),error_code=%s,updated_at=NOW() WHERE id=%s''',
        (stage,state,error_code,int(job_id)))
@@ -653,6 +655,7 @@ async def fleet_install_job(context):
         return
     if not task:return
     job_id=task['id']
+    logger.info('fleet_start job=%s server=%s',job_id,task['server_id'])
     try:
         server=await asyncio.to_thread(db.execute,
           f"""SELECT s.* FROM servers s WHERE s.id=%s AND s.is_active=1
@@ -778,4 +781,43 @@ def set_install_grant(db,owner,sid,admin,enabled,expected=None):
                 VALUES(%s,%s,'agent.install_grant.created',%s,%s)""",(owner,owner,str(sid),str(admin)))
         else:
             cur.execute('DELETE FROM sonar_install_grants WHERE server_id=%s AND owner_id=%s',(sid,owner))
+        conn.commit()
+
+
+def install_server_cleanup(db):
+    """Retire per-server runtime state on all deletion paths, including web SQL."""
+    with db.get_connection() as (conn, cur):
+        cur.execute("""
+        CREATE OR REPLACE FUNCTION sonar_retire_server() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF TG_WHEN='BEFORE' THEN
+            PERFORM 1 FROM monitor_fleet_install_jobs WHERE server_id=OLD.id FOR UPDATE;
+            PERFORM 1 FROM web_agent_install_jobs WHERE server_id=OLD.id FOR UPDATE;
+            IF EXISTS(SELECT FROM monitor_fleet_install_jobs WHERE server_id=OLD.id AND state='running')
+               OR EXISTS(SELECT FROM web_agent_install_jobs WHERE server_id=OLD.id AND state='running') THEN
+              RAISE EXCEPTION 'AGENT_INSTALL_BUSY' USING ERRCODE='55006';
+            END IF;
+            DELETE FROM monitor_fleet_install_jobs WHERE server_id=OLD.id;
+            RETURN OLD;
+          END IF;
+          DELETE FROM pro_notification_outbox WHERE owner_id=OLD.owner_id AND
+            (event_key LIKE concat('server:',OLD.id,':%') OR event_key LIKE concat('agent:',OLD.id,':%')
+             OR event_key LIKE concat('quality:',OLD.id,'-%') OR event_key LIKE concat('resource:',OLD.id,'-%'));
+          DELETE FROM server_stats WHERE server_id=OLD.id;
+          DELETE FROM pro_favorites WHERE resource_type='server' AND resource_id=OLD.id;
+          DELETE FROM pro_tags WHERE resource_type='server' AND resource_id=OLD.id;
+          DELETE FROM pro_incidents WHERE resource_type='server' AND resource_id=OLD.id;
+          DELETE FROM monitor_relay_affinity WHERE target_key=
+             concat('ssh-ir:',OLD.owner_id,':',OLD.id,':',OLD.ip,':',OLD.port);
+          UPDATE monitor_fleet_policy SET last_server_id=0 WHERE last_server_id=OLD.id;
+          PERFORM 1 FROM agent_nodes WHERE ip=OLD.ip AND ssh_port=OLD.port FOR UPDATE;
+          DELETE FROM agent_nodes a WHERE a.ip=OLD.ip AND a.ssh_port=OLD.port
+            AND NOT EXISTS(SELECT FROM servers s WHERE s.agent_id=a.id OR (s.ip=a.ip AND s.port=a.ssh_port));
+          RETURN OLD;
+        END $$;
+        CREATE TRIGGER sonar_before_retire BEFORE DELETE ON servers
+          FOR EACH ROW EXECUTE FUNCTION sonar_retire_server();
+        CREATE TRIGGER sonar_after_retire AFTER DELETE ON servers
+          FOR EACH ROW EXECUTE FUNCTION sonar_retire_server();
+        """)
         conn.commit()
