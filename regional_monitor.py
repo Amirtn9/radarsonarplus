@@ -41,7 +41,7 @@ async def check_regions(db,item,local_result):
                     if latency is not None and (type(latency) not in (int,float) or not math.isfinite(latency) or latency<0):raise ValueError('Invalid latency')
                     diagnostics=payload.get('diagnostics') or {}
                     # Only fixed numerical/certificate metadata; never arbitrary remote text.
-                    diagnostics={k:v for k,v in diagnostics.items() if k in ('http_status','dns_ms','connect_ms','response_ms','tls_expires_at','tls_verified') and ((type(v) in (int,float) and math.isfinite(v)) or type(v) in (bool,type(None)) or (isinstance(v,str) and len(v)<=100))}
+                    diagnostics={k:v for k,v in diagnostics.items() if k in ('http_status','dns_resolved','dns_ms','connect_ms','response_ms','tls_expires_at','tls_verified') and ((type(v) in (int,float) and math.isfinite(v)) or type(v) in (bool,type(None)) or (isinstance(v,str) and len(v)<=100))}
                     result={'ok':payload['ok'],'latency_ms':latency,'detail':payload['detail'][:180],'diagnostics':diagnostics}
             except Exception:
                 result['detail']='REGION_PROBE_UNAVAILABLE'
@@ -50,6 +50,9 @@ async def check_regions(db,item,local_result):
     def persist():
         with db.get_connection() as (conn,cur):
             for result in observations:
+                if result['detail'] in ('DNS temporary failure','DNS name unavailable','DNS resolution failed',
+                        'Probe error (gaierror)','Probe timeout','Blocked by address policy'):
+                    result['ok']=None
                 cur.execute('''INSERT INTO sonar_service_regions(owner_id,service_id,region,node_id,ok,latency_ms,detail,diagnostics)
                    SELECT %s,%s,%s,%s,%s,%s,%s,%s WHERE EXISTS(SELECT 1 FROM pro_services WHERE id=%s AND owner_id=%s AND enabled=TRUE AND updated_at=%s)''',
                    (item['owner_id'],item['id'],result['region'],result['node_id'],result['ok'],result['latency_ms'],result['detail'],Json(result.get('diagnostics') or {}),item['id'],item['owner_id'],item['updated_at']))

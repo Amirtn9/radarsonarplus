@@ -85,6 +85,14 @@ def install_schema(db=None):
         conn.commit()
 
 
+def install_dns_state(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("""ALTER TABLE pro_services
+            ADD COLUMN IF NOT EXISTS dns_failures SMALLINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS dns_successes SMALLINT NOT NULL DEFAULT 0""")
+        conn.commit()
+
+
 def install_path_quality(db):
     with db.get_connection() as (conn,cur):
         cur.execute("ALTER TABLE servers ADD COLUMN IF NOT EXISTS path_quality JSONB")

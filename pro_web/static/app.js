@@ -541,10 +541,19 @@ async function loadServices(){
    const card=elem('article',null,'service-card');
    const head=elem('div',null,'service-card-head');
    head.append(elem('strong',x.name));
-   head.append(elem('span',statusName[x.status]||'نامشخص','service-chip '+x.status));
+   const diagnostic=new Map([
+    ['DNS temporary failure','اختلال موقت در حل نام دامنه'],
+    ['DNS name unavailable','نام دامنه در مسیر پایش پیدا نشد'],
+    ['DNS resolution failed','حل نام دامنه ناموفق بود'],
+    ['Probe error (gaierror)','حل نام دامنه ناموفق بود'],
+    ['Probe timeout','مهلت بررسی پایان یافت'],
+    ['Blocked by address policy','مقصد طبق سیاست دسترسی قابل بررسی نیست']
+   ]).get(x.last_detail);
+   const unknown=diagnostic && x.status!=='paused';
+   head.append(elem('span',unknown?'نامشخص':(statusName[x.status]||'نامشخص'),'service-chip '+(unknown?'pending':x.status)));
    card.dataset.serviceId=String(x.id);
    card.append(head,elem('div',x.kind.toUpperCase()+' · '+x.target,'service-target'));
-   const stat=elem('p',(x.last_latency_ms==null?'—':Math.round(x.last_latency_ms)+' ms')+' | '+(x.last_detail||'بدون نتیجه')+' | '+serviceDate(x.last_checked_at),'muted');
+   const stat=elem('p',(x.last_latency_ms==null?'—':Math.round(x.last_latency_ms)+' ms')+' | '+(diagnostic||x.last_detail||'بدون نتیجه')+' | '+serviceDate(x.last_checked_at),'muted');
    card.append(stat);
    const buttons=elem('div',null,'service-actions');
    const history=elem('button','تاریخچه');history.onclick=()=>{state.targetService=Number(x.id);serviceTargetFocused=Number(x.id);updateRoute();loadServiceHistory(x);};buttons.append(history);

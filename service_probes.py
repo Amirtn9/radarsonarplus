@@ -125,13 +125,14 @@ def check(kind: str, target: str, timeout: int = 5, expected_status: int | None 
     if allow_private is None:
         allow_private = os.getenv('SONAR_SERVICE_ALLOW_PRIVATE', '0') == '1'
     start = time.monotonic()
+    diagnostics={}
     try:
         if kind == 'http':
             url = urlsplit(target)
             host,port = url.hostname,url.port or (443 if url.scheme == 'https' else 80)
             dns_start=time.monotonic()
             entries = _resolve(host, port, allow_private)
-            diagnostics={'dns_ms':round((time.monotonic()-dns_start)*1000,2)}
+            diagnostics={'dns_resolved':True,'dns_ms':round((time.monotonic()-dns_start)*1000,2)}
             cls = _PinnedHTTPS if url.scheme == 'https' else _PinnedHTTP
             conn = cls(host, port, entries, timeout)
             try:
@@ -160,15 +161,20 @@ def check(kind: str, target: str, timeout: int = 5, expected_status: int | None 
             host,port_str = target[1:].split(']:', 1)
         else:
             host,port_str = target.rsplit(':', 1)
+        dns_start=time.monotonic()
         entries = _resolve(host, int(port_str), allow_private)
+        diagnostics={'dns_resolved':True,'dns_ms':round((time.monotonic()-dns_start)*1000,2)}
         with _connect(entries, timeout): pass
-        return ProbeResult(True, round((time.monotonic()-start)*1000,2), 'TCP connected')
+        return ProbeResult(True, round((time.monotonic()-start)*1000,2), 'TCP connected',diagnostics)
     except (OSError, ssl.SSLError, TimeoutError, ValueError, http.client.HTTPException) as ex:
+        if isinstance(ex,socket.gaierror):
+            detail={socket.EAI_AGAIN:'DNS temporary failure',socket.EAI_NONAME:'DNS name unavailable'}
+            return ProbeResult(False,None,detail.get(ex.errno,'DNS resolution failed'),{'dns_resolved':False})
         # Error messages can include raw URLs or credentials; do not forward them.
         if isinstance(ex, ValueError) and 'allowed public' in str(ex):
             return ProbeResult(False, None, 'Blocked by address policy')
         if isinstance(ex, socket.timeout) or isinstance(ex, TimeoutError):
-            return ProbeResult(False, None, 'Connection timeout')
+            return ProbeResult(False, None, 'Connection timeout',diagnostics)
         if isinstance(ex, ssl.SSLCertVerificationError):
-            return ProbeResult(False, None, 'TLS certificate verification failed')
-        return ProbeResult(False, None, f'Probe error ({type(ex).__name__})')
+            return ProbeResult(False, None, 'TLS certificate verification failed',diagnostics)
+        return ProbeResult(False, None, f'Probe error ({type(ex).__name__})',diagnostics)
