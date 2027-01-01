@@ -50,7 +50,6 @@ from runtime import SHARED_EXECUTOR, run_sync, spawn_background
 from notifications import send_notification
 EXECUTOR = SHARED_EXECUTOR
 
-CPU_ALERT_TRACKER = {}
 DAILY_REPORT_USAGE = {}
 TUNNEL_FAIL_STREAKS = {}
 IS_SYSTEM_INITIALIZED = False
@@ -87,25 +86,6 @@ async def check_single_server_resources(context, srv):
             stats=await StatsManager.check_full_stats(srv['ip'],srv['port'],srv['username'],sec.decrypt(srv.get('password') or ''),ws_port=srv.get('ws_port'))
         if not await run_sync(db.persist_server_observation,srv,stats):
             return
-        maintenance=srv.get('maintenance_until')
-        if maintenance and maintenance>datetime.now(maintenance.tzinfo):return
-        if stats.get('status')!='Online':
-            return
-        settings=(await _settings_snapshot()).get(owner,{})
-        exceeded=[]
-        for name,default in (('cpu',80),('ram',80),('disk',90)):
-            value=stats.get(name)
-            try:limit=max(0,min(100,float(settings.get(name+'_threshold',default))))
-            except (ValueError,TypeError):limit=default
-            if value is not None and float(value)>=limit:
-                exceeded.append(f'{name.upper()}: {float(value):.1f}% | حد: {limit:g}%')
-        if exceeded:
-            now=time.monotonic()
-            if now-CPU_ALERT_TRACKER.get(sid,-1000)>=max(60,min(86400,int(settings.get('resource_cooldown_seconds',600)))):
-                sent=await send_notification(context,owner,'⚠️ مصرف منابع '+srv['name']+'\n'+'\n'.join(exceeded),'resource',db=db)
-                if sent:CPU_ALERT_TRACKER[sid]=now
-        else:
-            CPU_ALERT_TRACKER.pop(sid,None)
     except asyncio.CancelledError:
         raise
     except Exception as exc:

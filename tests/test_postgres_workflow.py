@@ -1908,3 +1908,39 @@ def test_heartbeat_transport_pool_pressure(isolated_database,monkeypatch):
     asyncio.run(cronjobs.quick_heartbeat_job(None,db))
     assert request.await_count==16
     assert db.execute('SELECT count(*) n FROM pro_server_monitor_state',fetch='one')['n']==16
+
+
+def test_resource_history_and_order_across_samples(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from service_jobs import claim_notifications,mark_notification
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    server=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Edge','192.0.2.1') RETURNING *",fetch='one')
+    db.execute("INSERT INTO settings(owner_id,key,value) VALUES(901,'ram_threshold','88')")
+    def sample(**stats):
+        assert db.persist_server_observation(server,dict(status='Online',**stats))
+    db.execute("UPDATE servers SET maintenance_until=NOW()+INTERVAL '1 hour'")
+    sample(cpu=99)
+    db.execute("UPDATE servers SET maintenance_until=NULL")
+    sample(cpu=81,ram=86,disk=30)
+    sample(cpu=86)
+    sample(cpu=97)
+    sample(cpu=96)
+    sample(cpu=None)
+    sample(cpu=101)
+    row,=db.execute('SELECT * FROM pro_incidents',fetch='all')
+    assert (row['kind'],row['severity'],row['occurrences'],row['status'])==('resource_cpu','critical',4,'open')
+    db.execute("UPDATE pro_incidents SET opened_at=NOW()-INTERVAL '12 minutes',updated_at=NOW()-INTERVAL '11 minutes'")
+    sample(cpu=96)
+    sample(cpu=96)
+    sample(cpu=25)
+    sample(cpu=25)
+    assert db.execute('SELECT status FROM pro_incidents',fetch='one')['status']=='resolved'
+    for phase in ('open','critical','reminder','recovery'):
+        item,=claim_notifications(db)
+        assert item['event_type']=='resource_'+phase
+        assert str(row['id']) in item['message']
+        mark_notification(db,item['id'],'sent')
+    sample(ram=88,disk=91)
+    assert len(claim_notifications(db))==2

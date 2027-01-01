@@ -281,6 +281,77 @@ class ProStore:
         self.publish_server_transition(event,owner,sid,name,generation)
         return event,count
 
+    @staticmethod
+    def record_resource_alerts(cur,owner,sid,name,stats):
+        """Caller holds the server row lock. Missing readings never imply recovery."""
+        import math
+        from logging_config import redact
+        cur.execute("""SELECT key,value FROM settings WHERE owner_id=%s AND key IN
+            ('cpu_threshold','ram_threshold','disk_threshold','resource_cooldown_seconds')""",(owner,))
+        policy={r['key']:r['value'] for r in cur.fetchall()}
+        def setting(key,default,low,high):
+            try:
+                return max(low,min(high,int(policy.get(key,default))))
+            except (TypeError,ValueError,OverflowError):
+                return default
+        cooldown=setting('resource_cooldown_seconds',600,60,86400)
+        label=' '.join(redact(str(name)).split())[:120]
+        cur.execute("""SELECT id,kind,severity,status,EXTRACT(EPOCH FROM updated_at-opened_at) AS previous_age,
+            EXTRACT(EPOCH FROM NOW()-opened_at)::bigint AS elapsed
+            FROM pro_incidents WHERE owner_id=%s AND resource_type='server' AND resource_id=%s
+            AND kind IN ('resource_cpu','resource_ram','resource_disk') AND status<>'resolved'
+            FOR UPDATE""",(owner,sid))
+        active={r['kind']:r for r in cur.fetchall()}
+        for metric,default in (('cpu',80),('ram',80),('disk',90)):
+            value=stats.get(metric)
+            if isinstance(value,bool):
+                continue
+            try:
+                value=float(value)
+            except (TypeError,ValueError,OverflowError):
+                continue
+            if not math.isfinite(value) or not 0<=value<=100:
+                continue
+            limit=setting(metric+'_threshold',default,1,100)
+            kind='resource_'+metric
+            prior=active.get(kind)
+            severity='critical' if metric=='cpu' and value>=95 else 'warning'
+            title=f'مصرف بالای {metric.upper()} در {label}'
+            if value<limit:
+                if not prior:
+                    continue
+                ident=prior['id']
+                cur.execute("""UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),
+                    updated_at=NOW() WHERE id=%s""",(ident,))
+                phase='recovery'
+                header=f"✅ بازگشت مصرف {metric.upper()} به محدوده مجاز پس از {prior['elapsed']} ثانیه"
+            elif not prior:
+                cur.execute("""INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
+                    VALUES(%s,'server',%s,%s,%s,%s) RETURNING id""",(owner,sid,kind,title,severity))
+                ident=cur.fetchone()['id']
+                phase='open'
+                header=('🚨 وضعیت بحرانی | ' if severity=='critical' else '⚠️ ')+title
+            else:
+                ident=prior['id']
+                elevated=severity=='critical' and prior['severity']!='critical'
+                cur.execute("""UPDATE pro_incidents SET occurrences=occurrences+1,updated_at=NOW(),
+                    severity=CASE WHEN %s THEN 'critical' ELSE severity END WHERE id=%s""",(elevated,ident))
+                if elevated:
+                    phase='critical'
+                    header='🚨 تشدید مصرف CPU'
+                elif prior['previous_age']<cooldown<=prior['elapsed'] and prior['status']=='open':
+                    # At most one reminder per incident, even after worker restart.
+                    phase='reminder'
+                    header='⚠️ ادامه مصرف بالا'
+                else:
+                    continue
+            key=f'resource:{sid}-{metric}:{ident}:{phase}'
+            message=(f'{header}\nسرور: {label} (#{sid})\n{metric.upper()}: {value:.1f}% | حد: {limit}%'
+                     f'\nشناسه اختلال: {ident}')
+            cur.execute("""INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+                VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING""",
+                (owner,key,'resource_'+phase,message))
+
     def record_server_transition(self,cur,owner,sid,online,threshold,name,detail='',notify=True):
         """Apply the transition in the caller's observation transaction."""
         threshold=max(1,int(threshold))

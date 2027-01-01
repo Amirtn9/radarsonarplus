@@ -20,11 +20,11 @@ _running=False
 _DUE_NOTIFICATIONS = """FROM pro_notification_outbox o
            WHERE sent_at IS NULL AND skipped_at IS NULL AND dead_at IS NULL
              AND next_attempt_at<=NOW() AND (claimed_until IS NULL OR claimed_until<NOW())
-             AND (o.event_key NOT LIKE 'server:%%' OR NOT EXISTS (
+             AND ((o.event_key NOT LIKE 'server:%%' AND o.event_key NOT LIKE 'resource:%%') OR NOT EXISTS (
                  SELECT 1 FROM pro_notification_outbox older
                  WHERE older.owner_id=o.owner_id AND older.id<o.id
                    AND older.sent_at IS NULL AND older.skipped_at IS NULL AND older.dead_at IS NULL
-                   AND older.event_key LIKE 'server:%%'
+                   AND split_part(older.event_key,':',1)=split_part(o.event_key,':',1)
                    AND split_part(older.event_key,':',2)=split_part(o.event_key,':',2)))
 """
 
@@ -90,7 +90,9 @@ async def flush_notifications(context, pro=None):
             if not await asyncio.to_thread(pro.should_notify,uid,rule_event):
                 await asyncio.to_thread(mark_notification,pro.db,ident,'skipped');continue
             event = row['event_type']
-            if event in ('server_down', 'config_down', 'config_recovery'):
+            if event.startswith('resource_'):
+                usage = 'resource'
+            elif event in ('server_down', 'config_down', 'config_recovery'):
                 usage = event
             elif event == 'recovery':
                 usage = 'server_recovery'
