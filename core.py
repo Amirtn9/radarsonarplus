@@ -156,36 +156,78 @@ class ServerMonitor:
     # ---------------------------------------------------------
     @staticmethod
     def get_ssh_client(ip, port, user, password, relay_nodes=None):
-        """Prefer direct SSH, fall back only for transport failures.
+        """Direct first, with a three-hour preference for verified Iran fallback.
 
         Auto-fallback only applies to a saved server and administrator-approved,
         freshly verified WSS nodes. Unknown host keys and rejected credentials
         are NEVER bypassed by a relay.
         """
+        from database import Database
+        from settings import SUPER_ADMIN_ID
+        import ssh_relay
+        from monitor_fleet import get_relay_affinity,set_relay_affinity,clear_relay_affinity
+        target_key=f'{ip}:{int(port)}'
+        route_db=None
+        saved=None
+        preferred=None
+        skip_key=None
+        try:
+            route_db=Database()
+            rows=route_db.execute("""SELECT id,owner_id,location_type FROM servers
+                WHERE ip=%s AND port=%s AND is_active=1 ORDER BY id LIMIT 2""",(str(ip),int(port)),fetch='all')
+            if len(rows)==1:
+                saved=rows[0]
+                if saved['location_type']=='ir':
+                    skip_key=f"ssh-ir:{saved['owner_id']}:{saved['id']}:{target_key}"
+                    preferred=get_relay_affinity(route_db,skip_key,10800)
+        except Exception:
+            logger.debug('Route preference unavailable')
+        def candidates():
+            if relay_nodes is not None:
+                pool=list(relay_nodes)
+            elif saved:
+                pool=ssh_relay.eligible_relay_nodes(route_db,SUPER_ADMIN_ID,
+                    user_id=int(saved['owner_id']),exclude_ip=str(ip))
+            else:
+                return []
+            ordered=ssh_relay.stable_relay_order(pool[:8],target_key,db=route_db)
+            if skip_key:
+                ordered.sort(key=lambda n:n.get('location_type')!='ir')
+            return ordered
+        attempted=set()
+        if preferred and saved:
+            # Never use a cached credential or a previously eligible route.
+            try:
+                fresh=ssh_relay.eligible_relay_nodes(route_db,SUPER_ADMIN_ID,
+                    user_id=int(saved['owner_id']),exclude_ip=str(ip))
+            except Exception:
+                logger.warning('Cannot verify preferred relay, using direct SSH')
+                fresh=[]
+                relay_nodes=[]
+            allowed=None if relay_nodes is None else {n['id'] for n in relay_nodes}
+            local=[n for n in fresh if n.get('location_type')=='ir'
+                   and (allowed is None or n['id'] in allowed)]
+            for node in sorted(local,key=lambda n:n['id']!=preferred)[:5]:
+                attempted.add(node['id'])
+                try:
+                    return connect_ssh(ip,port,user,password,relay_node=node)
+                except Exception as exc:
+                    if not ssh_relay.retryable_relay_error(exc,describe_ssh_error(exc)):
+                        raise
+            try:clear_relay_affinity(route_db,skip_key)
+            except Exception:logger.warning('Unable to clear SSH route preference')
         try:
             return connect_ssh(ip, port, user, password)
         except Exception as direct_error:
-            from ssh_relay import eligible_relay_nodes, retryable_direct_error
             error_code=describe_ssh_error(direct_error)
-            if not retryable_direct_error(error_code):raise
-            if relay_nodes is None:
-                from database import Database
-                from settings import SUPER_ADMIN_ID
-                database=Database()
-                saved=database.execute('SELECT id,owner_id FROM servers WHERE ip=%s AND port=%s AND is_active=1 LIMIT 1',
-                                       (str(ip),int(port)),fetch='one')
-                if not saved:raise
-                relay_nodes=eligible_relay_nodes(database,SUPER_ADMIN_ID,user_id=int(saved['owner_id']),exclude_ip=str(ip))
-            target_key=f'{ip}:{int(port)}'
-            from database import Database
-            route_db=locals().get('database')
-            if route_db is None:
-                try: route_db=Database()
-                except Exception: route_db=None
-            ordered=__import__('ssh_relay').stable_relay_order((relay_nodes or [])[:8],target_key,db=route_db)
+            if not ssh_relay.retryable_direct_error(error_code):raise
+            ordered=[n for n in candidates() if n.get('id') not in attempted]
             for node in ordered[:5]:
                 try:
                     client=connect_ssh(ip,port,user,password,relay_node=node)
+                    if skip_key and node.get('location_type')=='ir':
+                        try:set_relay_affinity(route_db,skip_key,node['id'])
+                        except Exception:logger.warning('Unable to save SSH route preference')
                     __import__('ssh_relay').remember_relay_success(target_key,node.get('id'),db=route_db)
                     logger.info('SSH via approved Agent id=%s after direct network failure %s',node.get('id'),error_code.split(':',1)[0])
                     try:
@@ -260,8 +302,6 @@ class ServerMonitor:
                         "نیاز دارد. دسترسی sudoers را برای کاربر مقصد تنظیم کنید یا با root وصل شوید."
                     )
             return exit_code == 0, result if exit_code == 0 else f"exit={exit_code}: {result}"
-        except paramiko.AuthenticationException:
-            return False, "AUTH_FAILED: نام کاربری یا روش احراز هویت SSH پذیرفته نشد."
         except Exception as e:
             try:
                 detail = describe_ssh_error(e)

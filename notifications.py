@@ -49,14 +49,19 @@ async def send_notification(context, owner, text, usage, *, parse_mode=None, db=
     def has_category(row, category):
         return category in (row.get('categories') or [row.get('usage_type')])
     if usage=='config_report':
-        usage='config_report' if any(has_category(row,'config_report') for row in active) else 'report'
+        # A dedicated topic overrides generic reports only in its own chat.
+        dedicated={int(row['chat_id']) for row in active if has_category(row,'config_report')}
+        active=[row for row in active if int(row['chat_id']) not in dedicated
+                or has_category(row,'config_report')]
     elif usage=='server_report':
         usage='report'
     category={'down':'alerts','resource':'servers','expiry':'servers','service':'monitoring'}.get(usage,usage)
     categories = {'all', usage, category}
+    if usage=='config_report':
+        categories.add('report')
     if usage in ('server_down', 'server_recovery'):
         categories.update(('servers', 'alerts', 'down'))
-    elif usage in ('config_down', 'config_recovery'):
+    elif usage in ('config_down', 'config_recovery', 'config_unmeasured', 'config_measured'):
         categories.update(('configs', 'alerts', 'config_alert'))
     selected = [row for row in active
                 if categories.intersection(row.get('categories') or [row.get('usage_type')])]

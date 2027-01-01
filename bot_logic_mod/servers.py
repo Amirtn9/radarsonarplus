@@ -1271,6 +1271,18 @@ async def _complete_server_add(update, context):
                 'از کنسول سرور یا پشتیبانی ارائه‌دهنده، اثرانگشت را مستقل بررسی کنید. '
                 'اثر انگشت SHA256 تأییدشده را اینجا بفرستید؛ برای لغو /cancel بزنید.')
             return CONFIRM_SSH_HOST
+        if error.startswith('AUTH_FAILED'):
+            context.user_data['srv'].pop('password',None)
+            context.user_data.pop('ssh_candidate',None)
+            if error.startswith(('AUTH_FAILED: سرور در این مرحله','AUTH_FAILED: روش انتخابی')):
+                await status.edit_text(error)
+                return ConversationHandler.END
+            retry = getattr(update.effective_chat,'type',None)=='private'
+            await status.edit_text(
+                '🔐 پاسخ SSH دریافت شد، اما ورود رد شد. نام کاربری، رمز و روش ورود مجاز را بررسی کنید.\n'
+                'برای جلوگیری از قفل حساب، پس از رد ورود مسیر دیگری امتحان نشد. پینگ Check-Host احراز هویت را بررسی نمی‌کند.'
+                + ('\nبرای اصلاح، ابتدا نام کاربری SSH را دوباره بفرستید یا /cancel بزنید.' if retry else ''))
+            return GET_USER if retry else ConversationHandler.END
         checkhost_label='بررسی نشده'
         try:
             from network_diagnostics import checkhost_ping
@@ -1278,7 +1290,7 @@ async def _complete_server_add(update, context):
                 ping=await run_sync(checkhost_ping,data['ip'])
                 checkhost_label='✅ پاسخ پینگ از حداقل یک نقطه' if ping=='ping_reachable' else 'نامشخص (پینگ ملاک SSH نیست)'
         except Exception:checkhost_label='در دسترس نیست'
-        await status.edit_text('⚠️ اتصال مدیریتی SSH برقرار نشد؛ این خطا لزوماً به معنی خاموش‌بودن سرور نیست.\n'+error+'\n🔎 Check-Host: '+checkhost_label+'\nمسیر مستقیم و Agentهای تأییدشده آزمایش شدند. SSH باید از داخل ایران روی پورت ثبت‌شده در دسترس باشد.')
+        await status.edit_text('⚠️ اتصال مدیریتی SSH برقرار نشد؛ این خطا لزوماً به معنی خاموش‌بودن سرور نیست.\n'+error+'\n🔎 Check-Host: '+checkhost_label+'\nدسترسی SSH باید از مبدأ اتصال روی پورت ثبت‌شده مجاز باشد. مسیر جایگزین فقط برای خطاهای شبکه بررسی می‌شود.')
         return ConversationHandler.END
     sid=await run_sync(db.add_server,uid,int(context.user_data.get('srv_group_id') or 0),data,SUPER_ADMIN_ID)
     if not isinstance(sid,int) or sid<=0:

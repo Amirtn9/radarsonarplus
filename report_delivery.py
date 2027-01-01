@@ -112,3 +112,22 @@ def fresh_status(row, now=None):
         return 'Unknown'
     status = str(row.get('last_status') or '').strip().lower()
     return {'online':'Online','offline':'Offline'}.get(status,'Unknown')
+
+
+
+def checkhost_summary(sample,now):
+    if not sample:
+        return 'پایش دوره‌ای غیرفعال'
+    measured=sample.get('measured')
+    if not measured:
+        return 'در انتظار نمونه'
+    age=(now-measured).total_seconds()
+    if age<0 or age>1200:
+        return 'نمونه تازه موجود نیست'
+    lines=sample.get('results') or []
+    details=('\n'+'\n'.join(lines)) if lines else ''
+    loss=sample.get('loss')
+    if type(loss) not in (float,int) or not 0<=loss<=100:
+        return 'نتیجه نامشخص'+details
+    label='بدون اختلال مشهود' if loss<=10 else 'اختلال محتمل' if loss>=25 else 'افت جزئی'
+    return f'{label} · بی‌پاسخی {loss:g}٪ · {int(age//60)} دقیقه قبل'+details

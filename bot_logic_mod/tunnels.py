@@ -466,8 +466,12 @@ async def handle_single_config_auto(update: Update, context: ContextTypes.DEFAUL
                 await status_msg.edit_text("❌ کانفیگ معتبر نیست یا سرور تست نتوانست به آن وصل شود.")
 
         except Exception as e:
-            logger.error(f"Auto Add Error: {e}")
-            try: await status_msg.edit_text(f"❌ خطا: {e}")
+            if getattr(getattr(e,'diag',None),'message_primary',None)=='QUOTA_EXCEEDED:configs':
+                message='❌ ظرفیت کانفیگ‌های پلن فضای کاری تکمیل شده است. تعداد کانفیگ‌ها و اعضای اشتراک را بررسی کنید یا ظرفیت پلن را افزایش دهید.'
+            else:
+                logger.error('Auto Add Error type=%s',type(e).__name__)
+                message='❌ پردازش کانفیگ کامل نشد. پیش از تلاش مجدد، فهرست کانفیگ‌ها را بررسی کنید.'
+            try: await status_msg.edit_text(message)
             except Exception: pass
         finally:
              if USER_ACTIVE_TASKS.get(uid) is asyncio.current_task(): USER_ACTIVE_TASKS.pop(uid,None)
@@ -1413,13 +1417,13 @@ async def settings_cron_menu(update: Update, context: ContextTypes.DEFAULT_TYPE)
     """منوی زمان‌بندی گزارش سرور"""
     uid = shared_uid(update)
     curr = db.get_setting(uid, 'report_interval') or '0'
-    reply_markup = keyboard.settings_cron_kb(curr)
+    reply_markup = keyboard.settings_cron_kb(int(curr)*60 if str(curr).isdigit() else 0)
     await safe_edit_message(update, "📊 **زمان‌بندی گزارش وضعیت سرورها:**", reply_markup=reply_markup)
 
 async def config_cron_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """منوی زمان‌بندی گزارش کانفیگ"""
     uid = shared_uid(update)
-    curr = db.get_setting(uid, 'config_report_interval') or '60'
+    curr = db.get_setting(uid, 'config_report_interval') or '0'
     reply_markup = keyboard.config_cron_kb(curr)
     await safe_edit_message(update, "📡 **زمان‌بندی گزارش وضعیت کانفیگ‌ها:**", reply_markup=reply_markup)
 

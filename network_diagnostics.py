@@ -106,6 +106,29 @@ def checkhost_ping(host):
     return 'ping_reachable' if ok and any(n['state']=='reachable' for n in result['nodes']) else 'unknown'
 
 
+def packet_line(n):
+    received=n.get('received',0)
+    total=received+n.get('timeouts',0)
+    cc=str(n.get('country_code') or '').upper()
+    flag=''.join(chr(127397+ord(c)) for c in cc) if re.fullmatch('[A-Z]{2}',cc) else '🌐'
+    city=''.join(c for c in str(n.get('city') or n.get('country') or cc) if c.isalnum() or c in ' -')[:32]
+    label=f'{flag} {city}'
+    if n.get('other') or total<1 or n.get('state') not in ('reachable','timeout'):
+        return f'⚪ {label} | نامشخص'
+    icon='🟢' if received==total else '🟠' if received else '🔴'
+    times=[n.get(k) for k in ('min_ms','avg_ms','max_ms')]
+    rtt=' | '+' / '.join(f'{t:g}' for t in times)+' ms' if received and all(type(t) in (int,float) and math.isfinite(t) for t in times) else ''
+    return f'{icon} {label} | {received}/{total}{rtt}'
+
+
+def _packet_order(n):
+    return n.get('country_code')!='IR',str(n.get('country_code')),str(n.get('city'))
+
+
+def packet_lines(nodes):
+    return [packet_line(n) for n in sorted(nodes,key=_packet_order)]
+
+
 def format_ping(data, *, iran_only=False):
     if not isinstance(data,dict) or not isinstance(data.get('nodes'),list):
         return 'داده معتبر دریافت نشد.'
@@ -115,16 +138,11 @@ def format_ping(data, *, iran_only=False):
              f"هدف: {data.get('target','نامشخص')}"]
     if not nodes:
         return '\n'.join(lines+['هیچ نقطه‌ای از ایران در پاسخ API ارائه نشد.' if iran_only else 'نقطه‌ای ارائه نشد.'])
-    for n in nodes:
-        state = n['state']
-        location = ', '.join(x for x in (n['country'],n['city']) if x) or n['node']
-        if state=='reachable':
-            status = f"{n['min_ms']:g}/{n['avg_ms']:g}/{n['max_ms']:g} ms | پاسخ {n['received']}، timeout {n['timeouts']}، دیگر {n['other']}"
-        else:
-            status = {'timeout':'عدم پاسخ ICMP','pending':'در انتظار پاسخ؛ نامشخص','unavailable':'آزمایش ناموفق/نامشخص'}[state]
+    for n in sorted(nodes,key=_packet_order):
+        status = ''
         if n.get('icmp_loss_pct') is not None:
             status+=f" | بی‌پاسخی ICMP: {n['icmp_loss_pct']:g}% ({n['timeouts']}/{n['received']+n['timeouts']})"
-        lines.append(f'{location} ({n["node"]}): {status}')
+        lines.append(packet_line(n)+status)
     if not data['complete']:
         lines.append('⚠️ گزارش جزئی است؛ بعضی نقاط هنوز پاسخ نداده‌اند.')
     return '\n'.join(lines)
@@ -180,7 +198,10 @@ def check_icmp(db,row):
     if not db.execute(query,args,fetch='one'):
         return
     ok,data=query_ping(target,max_nodes=5,budget=12)
-    loss=scheduled_loss(data) if ok and isinstance(data,dict) and data.get('target')==target else None
+    from psycopg2.extras import Json
+    matched=ok and isinstance(data,dict) and data.get('target')==target
+    loss=scheduled_loss(data) if matched else None
+    results=packet_lines(data['nodes'][:5]) if matched and isinstance(data.get('nodes'),list) and all(isinstance(n,dict) for n in data['nodes']) else []
     with db.get_connection() as (conn,cur):
         cur.execute(query+" AND p.due>NOW() FOR UPDATE OF p",args)
         current=cur.fetchone()
@@ -197,8 +218,8 @@ def check_icmp(db,row):
         alerted=current['alerted']
         if streak==2 or streak==-2:
             alerted=streak==2
-        cur.execute("""UPDATE sonar_icmp_policy SET measured=NOW(),loss=%s,streak=%s,alerted=%s
-            WHERE server_id=%s""",(loss,streak,alerted,sid))
+        cur.execute("""UPDATE sonar_icmp_policy SET measured=NOW(),results=%s,loss=%s,streak=%s,alerted=%s
+            WHERE server_id=%s""",(Json(results),loss,streak,alerted,sid))
         if alerted!=current['alerted']:
             phase='high' if alerted else 'recovery'
             title='⚠️ افزایش بی‌پاسخی ICMP' if alerted else '✅ بهبود پاسخ ICMP'

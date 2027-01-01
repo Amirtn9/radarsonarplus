@@ -127,27 +127,38 @@ async def monitor_tunnels_job(context: ContextTypes.DEFAULT_TYPE):
         for uid, configs in rows.items():
             allowed, _ = await asyncio.get_running_loop().run_in_executor(EXECUTOR, db.check_access, uid)
             if not allowed: continue
-            monitor=await run_sync(tunnel_manager._get_active_monitor,uid)
-            if not monitor:continue
             st = settings.get(uid, {})
             try: interval = int(st.get('config_report_interval', '0'))
-            except ValueError: continue
-            if interval <= 0 or (now - _datetime_setting(st, 'last_config_report_at')).total_seconds() < interval * 60:
+            except (ValueError,TypeError): continue
+            def age(key):
+                previous=_datetime_setting(st,key)
+                return ((datetime.now(previous.tzinfo) if previous.tzinfo else now)-previous).total_seconds()
+            if interval <= 0 or age('last_config_report_at') < interval * 60 or age('last_config_attempt_at') < 300:
                 continue
-            # Save the timestamp *before* starting, preventing duplicate overlapping jobs.
-            await asyncio.get_running_loop().run_in_executor(EXECUTOR, db.set_setting, uid, 'last_config_report_at', now.isoformat())
             try:
+                await run_sync(db.set_setting,uid,'last_config_attempt_at',now.isoformat())
+                singles=[c for c in configs if c['type']!='sub_item']
+                stored=[c for c in configs if c['type']=='sub_item']
+                monitor=await run_sync(tunnel_manager._get_active_monitor,uid) if singles else None
                 def size_setting(key,default):
                     try:return max(0.0,min(10.0,float(st.get(key,default))))
                     except (ValueError,TypeError):return default
                 try:big_interval=max(10,int(st.get('monitor_big_interval','60')))
                 except ValueError:big_interval=60
-                heavy=(now-_datetime_setting(st,'last_big_test_at')).total_seconds()>=big_interval*60
+                heavy=age('last_big_test_at')>=big_interval*60
                 size=size_setting('monitor_big_size',10.0) if heavy else size_setting('monitor_small_size',0.5)
-                if heavy:await run_sync(db.set_setting,uid,'last_big_test_at',now.isoformat())
-                _, healthy, failed = await tunnel_manager.process_singles_async(configs, monitor, uid=uid,size=size)
-                unknown = len(configs) - healthy - failed
-                report = f'📡 گزارش دوره‌ای: {healthy} سالم، {failed} ناموفق، {unknown} نامشخص از {len(configs)} کانفیگ'
+                report='📡 گزارش دوره‌ای کانفیگ‌ها'
+                if singles and monitor:
+                    if heavy:await run_sync(db.set_setting,uid,'last_big_test_at',now.isoformat())
+                    _, healthy, failed = await tunnel_manager.process_singles_async(singles, monitor, uid=uid,size=size)
+                    unknown=len(singles)-healthy-failed
+                    report+=f'\nآزمون تازه: {healthy} سالم، {failed} ناموفق، {unknown} نامشخص از {len(singles)} کانفیگ'
+                elif singles:
+                    report+='\n⚪ نود پایش در دسترس نیست. آزمون تازه انجام نشد.'
+                if stored:
+                    good=sum(c.get('last_status')=='OK' for c in stored)
+                    bad=sum(c.get('last_status')=='Fail' for c in stored)
+                    report+=f'\nاعضای اشتراک · آخرین وضعیت ذخیره‌شده، بدون آزمون تازه: {good} سالم، {bad} ناموفق، {len(stored)-good-bad} نامشخص'
                 try:
                     from pro_store import ProStore
                     ranks=await run_sync(ProStore().rankings,uid,None,1)
@@ -158,7 +169,9 @@ async def monitor_tunnels_job(context: ContextTypes.DEFAULT_TYPE):
                 except Exception:
                     logger.warning('Config ranking unavailable for scheduled report')
                 delivered=await send_notification(context,uid,report,'config_report',db=db)
-                if not delivered:
+                if delivered:
+                    await run_sync(db.set_setting,uid,'last_config_report_at',now.isoformat())
+                else:
                     logger.warning('Scheduled config report undelivered user=%s',uid)
             except Exception:
                 logger.exception('Config monitoring failed for %s', uid)
@@ -168,7 +181,7 @@ async def monitor_tunnels_job(context: ContextTypes.DEFAULT_TYPE):
 
 def _scheduled_items_snapshot():
     with db.get_connection() as (conn, cur):
-        cur.execute("SELECT * FROM tunnel_configs WHERE monitoring_enabled=TRUE AND sonar_monitor_allowed(owner_id,'configs',id) AND type IN ('single','json') ORDER BY owner_id,id")
+        cur.execute("SELECT * FROM tunnel_configs WHERE monitoring_enabled=TRUE AND sonar_monitor_allowed(owner_id,'configs',id) AND type IN ('single','json','sub_item') ORDER BY owner_id,id")
         rows = cur.fetchall()
     by_owner = {}
     for row in rows:
@@ -459,7 +472,7 @@ async def alert_admin(context, text):
     except Exception: pass
 
 async def _send_server_report(context, uid, values, now):
-    from report_delivery import fresh_status
+    from report_delivery import fresh_status,checkhost_summary
     try:
         interval=int(values.get('report_interval','0'))
     except (ValueError,TypeError):
@@ -479,13 +492,19 @@ async def _send_server_report(context, uid, values, now):
     if not active:
         return
     observed_at=dt.datetime.now(dt.timezone.utc)
+    samples={}
+    if any(row.get('id') for row in active):
+        records=await run_sync(db.execute,
+            'SELECT server_id,measured,loss,results FROM sonar_icmp_policy WHERE owner_id=%s AND server_id=ANY(%s)',
+            (uid,[r['id'] for r in active]),'all')
+        samples={r['server_id']:r for r in records}
     states=[(row,fresh_status(row,observed_at)) for row in active]
     online=[row for row,state in states if state=='Online']
     offline=sum(state=='Offline' for _,state in states)
     unknown=len(active)-len(online)-offline
     lines=['📊 گزارش دوره‌ای زیرساخت',f'🗓 {get_jalali_str()}',
            f'کل: {len(active)} | 🟢 متصل: {len(online)} | ❌ قطع: {offline} | ⚪ نامشخص: {unknown}',
-           'منبع: آخرین نمونه مانیتورینگ داخلی (حداکثر ۵ دقیقه)؛ پینگ و اعتبار IP مستقل و درخواستی هستند.','']
+           'منبع: آخرین نمونه مانیتورینگ داخلی (حداکثر ۵ دقیقه)؛ Check-Host فقط برای سرورهای دارای پایش دوره‌ای فعال است. پاسخ/کل | کمترین / میانگین / بیشترین تأخیر (ms). بی‌پاسخی پینگ به‌تنهایی نشانه قطعی نیست.','']
     def pct(value):
         try:
             n=float(value)
@@ -510,7 +529,8 @@ async def _send_server_report(context, uid, values, now):
         agent_label={'online':'فعال','offline':'غیرفعال'}.get(agent,'نامشخص')
         cpu,ram=(pct(row.get('last_cpu')),pct(row.get('last_ram'))) if state=='Online' else ('—','—')
         lines.extend([f"{icon} {str(row.get('name') or 'بدون نام')[:80]} · {label}",
-                      f'   CPU: {cpu} | RAM: {ram} | Agent: {agent_label}',''])
+                      f'   CPU: {cpu} | RAM: {ram} | Agent: {agent_label}',
+                      '   Check-Host: '+checkhost_summary(samples.get(row.get('id')),observed_at),''])
     if await send_notification(context,uid,'\n'.join(lines),'report',parse_mode=None,db=db):
         await run_sync(db.set_setting,uid,'last_server_report_at',now.isoformat())
         logger.info('Periodic server report delivered')

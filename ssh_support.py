@@ -75,6 +75,13 @@ def describe_ssh_error(exc):
             or _safe_isinstance(exc, globals().get('HostKeyRotationError', ()))):
         return 'HOST_KEY_CHANGED: کلید SSH سرور تغییر کرده است؛ اثرانگشت را از کنسول سرور بررسی کنید.'
 
+    if any(_safe_isinstance(exc, getattr(module, 'BadAuthenticationType', ()))
+           for module in (paramiko_module, ssh_exception_module)):
+        methods = getattr(exc, 'allowed_types', None)
+        if isinstance(methods, (list, tuple)) and methods and all(m == 'publickey' for m in methods):
+            return 'AUTH_FAILED: سرور در این مرحله فقط کلید SSH می‌پذیرد. در پنل افزودن سرور روش کلید خصوصی را انتخاب کنید.'
+        return 'AUTH_FAILED: روش انتخابی SSH در این مرحله مجاز نیست. روش ورود حساب را در کنسول میزبان بررسی کنید.'
+
     if _safe_isinstance(exc, getattr(paramiko_module, 'AuthenticationException', ())):
         return 'AUTH_FAILED: نام کاربری یا روش احراز هویت SSH پذیرفته نشد.'
 

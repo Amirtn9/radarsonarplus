@@ -43,6 +43,7 @@ def _metric(value, maximum):
 class FleetInstall(BaseModel):
     server_ids:list[int]=Field(min_length=1,max_length=12)
     port_mode:Literal['stored','automatic']='stored'
+    maintenance_build:str|None=Field(default=None,pattern='^[a-f0-9]{64}$')
     confirmed:bool=False
 
 class ResetTraffic(BaseModel):
@@ -202,7 +203,7 @@ def make_router(store,actor,guarded,admin_id):
     async def install(body:FleetInstall,uid:int=Depends(actor)):
         ensure_admin(uid)
         if not body.confirmed:raise HTTPException(status_code=400,detail='Explicit confirmation required')
-        jobs=await guarded(queue_installs,store.db,uid,body.server_ids,body.port_mode)
+        jobs=await guarded(queue_installs,store.db,uid,body.server_ids,body.port_mode,body.maintenance_build)
         return {'queued':jobs,'count':len(jobs),'message':'Queued; requires successful WSS validation'}
 
     @r.get('/install/jobs')

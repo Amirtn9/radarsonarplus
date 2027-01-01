@@ -1334,7 +1334,11 @@ Protocol:
             action = data.get('action')
             
             if action == 'get_stats':
-                await websocket.send(json.dumps(await get_stats()))
+                stats=await get_stats()
+                if data.get('verify_files') is True:
+                    stats=dict(stats)
+                    stats['disk_build']=await asyncio.to_thread(bundle_fingerprint,os.path.dirname(os.path.abspath(__file__)))
+                await websocket.send(json.dumps(stats))
                 
             elif action == 'service_probe':
                 try:

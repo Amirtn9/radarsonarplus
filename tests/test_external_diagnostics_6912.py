@@ -285,3 +285,12 @@ def test_ambiguous_origin_cannot_trigger_followup_requests(monkeypatch):
     for origins in ([12345]*12+[12346],[12345,None],[12345,'²'],[12345,12346]):
         data['asns']=origins
         assert 'parsabr' not in rep.lookup_routed_ip('192.0.2.1')
+
+
+def test_packet_summary_keeps_real_denominator_and_orders_iran_first():
+    rows=[diag.node_result('x',['DE','Germany','West'],[[['TIMEOUT']]*4]),
+          diag.node_result('y',['IR','Iran','East'],[[['OK',.012],['TIMEOUT'],['TIMEOUT'],['TIMEOUT']]]),
+          diag.node_result('z',['IR','Iran','North'],[[['OK',.01]]*4])]
+    lines=diag.packet_lines(rows)
+    assert '1/4' in lines[0] and '12 / 12 / 12 ms' in lines[0]
+    assert '4/4' in lines[1] and '0/4' in lines[2]

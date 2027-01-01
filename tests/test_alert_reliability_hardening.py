@@ -284,3 +284,49 @@ def test_explicit_config_group_topics_are_honored_without_stealing_server_report
     context=SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
     assert asyncio.run(send_notification(context,901,'fixture',usage,db=db))
     assert [m['message_thread_id'] for m in sent]==[expected_topic]
+
+
+def test_config_topic_does_not_hide_another_report_channel():
+    from notifications import send_notification
+    rows=[dict(chat_id=-901,topic_id=11,usage_type='config_report'),
+          dict(chat_id=-901,topic_id=13,usage_type='report'),
+          dict(chat_id=-902,topic_id=0,usage_type='report'),
+          dict(chat_id=-903,topic_id=0,usage_type='down')]
+    sent=[]
+    async def send_message(**kw):
+        sent.append((kw['chat_id'],kw.get('message_thread_id')))
+    db=SimpleNamespace(get_user_channels=lambda owner:rows)
+    assert asyncio.run(send_notification(SimpleNamespace(bot=SimpleNamespace(send_message=send_message)),901,'fixture','config_report',db=db))
+    assert sorted(sent)==[(-902,None),(-901,11)]
+
+
+def test_checkhost_freshness_and_loss_labels():
+    from datetime import datetime,timedelta,timezone
+    from report_delivery import checkhost_summary
+    now=datetime.now(timezone.utc)
+    assert 'غیرفعال' in checkhost_summary(None,now)
+    for loss,label in [(0,'بدون اختلال'),(18,'افت جزئی'),(25,'اختلال محتمل'),(None,'نامشخص')]:
+        assert label in checkhost_summary(dict(loss=loss,measured=now),now)
+    assert 'تازه موجود نیست' in checkhost_summary(dict(loss=0,measured=now-timedelta(hours=1)),now)
+
+
+@pg
+def test_subscription_only_report_delivery_retry(database,monkeypatch):
+    import cronjobs,tunnel_logic,pro_store
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(cronjobs,'db',database)
+    monkeypatch.setattr(pro_store.ProStore,'rankings',lambda *a:[])
+    monkeypatch.setattr(tunnel_logic.tunnel_manager,'_get_active_monitor',lambda uid:None)
+    database.set_setting(901,'config_report_interval','60')
+    database.execute("""INSERT INTO tunnel_configs(owner_id,type,name,link,last_status,monitoring_enabled)
+        VALUES(901,'sub_item','sample','fixture.invalid','OK',TRUE)""")
+    send=AsyncMock(side_effect=[False,True])
+    monkeypatch.setattr(cronjobs,'send_notification',send)
+    asyncio.run(cronjobs.monitor_tunnels_job(None))
+    assert send.await_count==1 and 'اعضای اشتراک' in send.call_args.args[2]
+    assert not database.get_setting(901,'last_config_report_at')
+    asyncio.run(cronjobs.monitor_tunnels_job(None))
+    assert send.await_count==1
+    database.set_setting(901,'last_config_attempt_at','')
+    asyncio.run(cronjobs.monitor_tunnels_job(None))
+    assert send.await_count==2 and database.get_setting(901,'last_config_report_at')

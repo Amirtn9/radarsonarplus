@@ -548,35 +548,50 @@ INSTALL_SCOPE="""(s.owner_id=%s OR EXISTS (
 ))"""
 
 
+def install_maintenance_schema(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute('''ALTER TABLE sonar_icmp_policy ADD COLUMN IF NOT EXISTS results JSONB;
+            ALTER TABLE monitor_fleet_install_jobs ADD COLUMN IF NOT EXISTS maintenance_build TEXT,
+                ADD COLUMN IF NOT EXISTS maintenance_agent BIGINT''')
+        conn.commit()
+
+
 def install_candidates(db,admin_id):
-    return db.execute(f"""SELECT s.id,s.name,s.ip,s.ws_port,s.location_type,s.last_agent_status,s.port
+    return db.execute(f"""SELECT s.id,s.name,s.ip,s.ws_port,s.location_type,s.last_agent_status,s.port,s.agent_id IS NOT NULL AS installed
         FROM servers s WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
         AND {INSTALL_SCOPE}
         ORDER BY CASE WHEN s.location_type='ir' THEN 0 ELSE 1 END,s.id LIMIT 500""",
         (int(admin_id),int(admin_id),int(admin_id)),fetch='all')
 
 
-def queue_installs(db,admin_id,server_ids,mode):
+def queue_installs(db,admin_id,server_ids,mode,maintenance_build=None):
     """Queue authorized servers; repeated requests reuse jobs."""
     import secrets
+    if maintenance_build is not None:
+        from agent_inventory import bundle_fingerprint
+        from pathlib import Path
+        if not maintenance_build or mode!='stored' or maintenance_build!=bundle_fingerprint(Path(__file__).parent):
+            raise ValueError('Agent package changed; inspect again')
     if mode not in ('stored','automatic'):raise ValueError('Invalid port mode')
     ids=list(dict.fromkeys(int(n) for n in server_ids))
     if not ids or len(ids)>12:raise ValueError('Select 1–12 nodes')
     with db.get_connection() as (conn,cur):
-        cur.execute(f'''SELECT s.id,s.ws_port,s.owner_id,s.location_type,s.is_active,
+        cur.execute(f'''SELECT s.id,s.ws_port,s.owner_id,s.location_type,s.is_active,s.agent_id,
                        {INSTALL_SCOPE} AS install_allowed FROM servers s
                        WHERE s.id=ANY(%s) ORDER BY s.id FOR UPDATE OF s''',
                        (int(admin_id),int(admin_id),int(admin_id),ids))
         rows=cur.fetchall()
         if (len(rows)!=len(ids) or any(r['location_type'] not in ('ir','ext') or not r['is_active'] or not r['install_allowed'] for r in rows)):
             raise PermissionError('Bulk installation requires an active server in an authorized technical workspace')
-        cur.execute("""SELECT id,server_id,requested_by,port_mode FROM monitor_fleet_install_jobs
+        if maintenance_build and any(not r['agent_id'] or not r['ws_port'] for r in rows):
+            raise ValueError('Existing Agents only')
+        cur.execute("""SELECT id,server_id,requested_by,port_mode,maintenance_build FROM monitor_fleet_install_jobs
                        WHERE server_id=ANY(%s) AND state IN ('queued','running')
                        ORDER BY id FOR UPDATE""",(ids,))
         pending={}
         for job in cur.fetchall():
             sid=int(job['server_id'])
-            if sid in pending or int(job['requested_by'])!=int(admin_id) or job['port_mode']!=mode:
+            if sid in pending or int(job['requested_by'])!=int(admin_id) or job['port_mode']!=mode or job.get('maintenance_build')!=maintenance_build:
                 raise ValueError('An installation with a different request is already pending')
             pending[sid]=int(job['id'])
         # A second installation worker must not operate on the same host.
@@ -589,8 +604,9 @@ def queue_installs(db,admin_id,server_ids,mode):
                 job_ids.append(pending[int(row['id'])])
                 continue
             port=int(row['ws_port'] or 8080) if mode=='stored' else secrets.randbelow(40000)+20000
-            cur.execute('''INSERT INTO monitor_fleet_install_jobs(server_id,requested_by,requested_port,port_mode)
-                           VALUES(%s,%s,%s,%s) RETURNING id''',(row['id'],int(admin_id),port,mode))
+            cur.execute('''INSERT INTO monitor_fleet_install_jobs(server_id,requested_by,requested_port,port_mode,maintenance_build,maintenance_agent)
+                           VALUES(%s,%s,%s,%s,%s,%s) RETURNING id''',
+                        (row['id'],int(admin_id),port,mode,maintenance_build,row['agent_id'] if maintenance_build else None))
             job_ids.append(int(cur.fetchone()['id']))
         conn.commit()
     return job_ids
@@ -600,7 +616,7 @@ def claim_install(db,admin_id):
     with db.get_connection() as (conn,cur):
         cur.execute("""UPDATE monitor_fleet_install_jobs SET state='needs_review',stage='stale_worker',updated_at=NOW()
               WHERE state='running' AND updated_at<NOW()-INTERVAL '25 minutes'""")
-        cur.execute('''SELECT id,server_id,requested_port,port_mode FROM monitor_fleet_install_jobs
+        cur.execute('''SELECT id,server_id,requested_port,port_mode,maintenance_build,maintenance_agent FROM monitor_fleet_install_jobs
                     WHERE state='queued' AND requested_by=%s ORDER BY created_at,id
                     FOR UPDATE SKIP LOCKED LIMIT 1''',(int(admin_id),))
         row=cur.fetchone()
@@ -644,6 +660,15 @@ async def fleet_install_job(context):
           (task['server_id'],int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID)),'one')
         if not server:
             await asyncio.to_thread(job_state,db,job_id,'not_found','failed','SERVER_NOT_FOUND');return
+        build=task.get('maintenance_build')
+        if build:
+            from agent_inventory import bundle_fingerprint,compare_agent
+            from pathlib import Path
+            from settings import PROJECT_VERSION
+            if (server['agent_id']!=task['maintenance_agent'] or server['ws_port']!=task['requested_port']
+                    or build!=bundle_fingerprint(Path(__file__).parent)):
+                await asyncio.to_thread(job_state,db,job_id,'changed','needs_review','TARGET_CHANGED')
+                return
         def install():
             def progress(stage,_details):job_state(db,job_id,stage)
             return ServerMonitor.install_agent_service(server['ip'],int(server['port']),server['username'],
@@ -666,10 +691,15 @@ async def fleet_install_job(context):
             await asyncio.to_thread(job_state,db,job_id,'failed','failed',str(detail));return
         # Hard requirement: verified TLS+Agent token, not just a listening TCP socket.
         start=asyncio.get_running_loop().time()
-        response=await asyncio.wait_for(ServerMonitor.ws_send_command(server['ip'],int(task['requested_port']),None,{'action':'get_stats'},timeout=9),timeout=14)
+        response=await asyncio.wait_for(ServerMonitor.ws_send_command(server['ip'],int(task['requested_port']),None,{'action':'get_stats','verify_files':bool(build)},timeout=9),timeout=14)
         actual_rtt=round((asyncio.get_running_loop().time()-start)*1000,1)
         if not valid_agent_stats(response):
             await asyncio.to_thread(job_state,db,job_id,'wss_unverified','needs_review','WSS_HEALTH_FAILED');return
+        if build:
+            matches=compare_agent(response,PROJECT_VERSION,build,2)['state']=='current' and response.get('disk_build')==build
+            await asyncio.to_thread(job_state,db,job_id,'bundle_verified' if matches else 'bundle_mismatch',
+                                    'completed' if matches else 'needs_review',None if matches else 'BUNDLE_MISMATCH')
+            return
         await asyncio.to_thread(db.update_server_ws_port,int(server['id']),int(task['requested_port']),int(server['owner_id']))
         # Team authorization lets the administrator install for that team, not
         # publish its infrastructure to unrelated customers.

@@ -96,7 +96,7 @@ async def flush_notifications(context, pro=None):
                 usage='server_down' if event=='agent_down' else 'server_recovery'
             elif event.startswith(('resource_','quality_')):
                 usage = 'resource'
-            elif event in ('server_down', 'config_down', 'config_recovery'):
+            elif event in ('server_down', 'config_down', 'config_recovery', 'config_unmeasured', 'config_measured'):
                 usage = event
             elif event == 'recovery':
                 usage = 'server_recovery'

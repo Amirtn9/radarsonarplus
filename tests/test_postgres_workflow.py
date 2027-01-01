@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 35
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 36
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns','fleet_maintenance_and_ping']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns','fleet_maintenance_and_ping']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality','service_dns_state','icmp_policy','config_speed_state','regional_dns','fleet_maintenance_and_ping']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -2353,3 +2353,59 @@ def test_dns_recovery_requires_same_region(isolated_database,monkeypatch):
     assert not tick()
     assert db.execute('SELECT count(*) n FROM pro_notification_outbox',fetch='one')['n']==4
     assert not db.execute('SELECT 1 FROM sonar_service_regions WHERE ok IS NULL AND latency_ms IS NOT NULL',fetch='one')
+
+
+def test_coverage_does_not_replace_health_or_repeat(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from config_alerts import record_coverage,delivery_policy
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    db.execute("INSERT INTO config_alert_settings(owner_id,scheduled) VALUES(901,TRUE)")
+    row=db.execute("""INSERT INTO tunnel_configs(owner_id,type,name,link,last_status,monitoring_enabled)
+        VALUES(901,'single','Fixture','fixture.invalid','OK',TRUE) RETURNING id,config_revision""",fetch='one')
+    for _ in range(4):record_coverage(db,901,row,False)
+    event,=db.execute('SELECT * FROM pro_notification_outbox',fetch='all')
+    assert event['event_type']=='config_unmeasured'
+    def allow():
+        return delivery_policy(db,901,event['event_type'],event['event_key'])[0]
+    assert allow()
+    assert db.execute('SELECT last_status FROM tunnel_configs',fetch='one')['last_status']=='OK'
+    assert not db.execute('SELECT 1 FROM pro_metrics',fetch='one')
+    record_coverage(db,901,row,True)
+    assert not allow()
+    assert db.execute('SELECT event_type FROM pro_notification_outbox ORDER BY id DESC',fetch='one')['event_type']=='config_measured'
+    db.execute("UPDATE tunnel_configs SET link='updated.invalid'")
+    for _ in range(3):record_coverage(db,901,row,False)
+    assert db.execute('SELECT count(*) n FROM pro_notification_outbox',fetch='one')['n']==2
+
+
+def test_maintenance_revalidates_and_preserves_private_agent(isolated_database,monkeypatch):
+    import asyncio,core,monitor_fleet as fleet,database,settings
+    from agent_inventory import bundle_fingerprint
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("UPDATE sonar_installation SET admin_id=901 WHERE id=1")
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture'),(902,'Other')")
+    aid=db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+        VALUES('192.0.2.1',22,8080,'fixture','fixture') RETURNING id""",fetch='one')['id']
+    sid=db.execute("""INSERT INTO servers(owner_id,name,ip,port,ws_port,agent_id)
+        VALUES(901,'Edge','192.0.2.1',22,8080,%s) RETURNING id""",(aid,),fetch='one')['id']
+    build=bundle_fingerprint(ROOT)
+    with pytest.raises(ValueError):fleet.queue_installs(db,901,[sid],'stored','bad')
+    with pytest.raises(PermissionError):fleet.queue_installs(db,902,[sid],'stored',build)
+    monkeypatch.setattr(settings,'SUPER_ADMIN_ID',901)
+    monkeypatch.setattr(database,'Database',lambda:db)
+    monkeypatch.setattr(core.sec,'decrypt',lambda x:'fixture')
+    monkeypatch.setattr(core.ServerMonitor,'install_agent_service',lambda *a,**k:(True,'fixture'))
+    async def stats(*a,**k):
+        return dict(status='Online',cpu=1,capabilities={'xray_ready':True},agent_version=settings.PROJECT_VERSION,
+                    agent_protocol=2,agent_build=build,disk_build=stats.disk)
+    monkeypatch.setattr(core.ServerMonitor,'ws_send_command',stats)
+    for stats.disk,state in [('broken','needs_review'),(build,'completed')]:
+        ident,=fleet.queue_installs(db,901,[sid],'stored',build)
+        assert fleet.queue_installs(db,901,[sid],'stored',build)==[ident]
+        asyncio.run(fleet.fleet_install_job(None))
+        assert db.execute('SELECT state FROM monitor_fleet_install_jobs WHERE id=%s',(ident,),fetch='one')['state']==state
+        assert not db.execute('SELECT 1 FROM monitor_fleet_nodes',fetch='one')

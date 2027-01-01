@@ -131,3 +131,46 @@ def test_rotated_gzip_log_is_decompressed_without_changing_source(tmp_path):
     before=path.read_bytes()
     assert diagnostics._read_file(path)=='2026-10-22T11:00:00Z ERROR full-record-in-gzip\n'
     assert path.read_bytes()==before
+
+
+def test_iran_route_preference_expires_and_rechecks_approval(monkeypatch):
+    import database,core,monitor_fleet,ssh_relay
+    from types import SimpleNamespace
+    db=SimpleNamespace(execute=lambda *a,**k:[dict(id=10,owner_id=901,location_type='ir')])
+    monkeypatch.setattr(database,'Database',lambda:db)
+    nodes=[dict(id=2,location_type='ext'),dict(id=1,location_type='ir')]
+    monkeypatch.setattr(ssh_relay,'eligible_relay_nodes',lambda *a,**k:nodes)
+    monkeypatch.setattr(ssh_relay,'stable_relay_order',lambda rows,*a,**k:list(rows))
+    monkeypatch.setattr(ssh_relay,'remember_relay_success',lambda *a,**k:None)
+    monkeypatch.setattr(monitor_fleet,'record_relay_result',lambda *a:None)
+    cache={}
+    def read(db,key,ttl):
+        assert ttl==10800
+        return cache.get(key)
+    monkeypatch.setattr(monitor_fleet,'get_relay_affinity',read)
+    monkeypatch.setattr(monitor_fleet,'set_relay_affinity',lambda db,key,node:cache.update({key:node}))
+    monkeypatch.setattr(monitor_fleet,'clear_relay_affinity',lambda db,key:cache.pop(key,None))
+    calls=[]
+    def connect(*a,relay_node=None):
+        calls.append(relay_node['id'] if relay_node else 0)
+        if not relay_node and connect.blocked:raise TimeoutError()
+        return True
+    monkeypatch.setattr(core,'connect_ssh',connect)
+    monkeypatch.setattr(core,'describe_ssh_error',lambda e:'SSH_TIMEOUT')
+    def run():return core.ServerMonitor.get_ssh_client('192.0.2.1',22,'fixture','fixture')
+    connect.blocked=True
+    assert run() and run() and calls==[0,1,1]
+    cache.clear()
+    assert run() and calls[-2:]==[0,1]
+    nodes.pop()
+    connect.blocked=False
+    assert run() and calls[-1]==0
+    cache.clear()
+    connect.blocked=True
+    nodes.append(dict(id=1,location_type='ir'))
+    assert run() and calls[-2:]==[0,1]
+    def unavailable(*a,**k):
+        raise OSError('synthetic')
+    monkeypatch.setattr(ssh_relay,'eligible_relay_nodes',unavailable)
+    connect.blocked=False
+    assert run() and calls[-1]==0

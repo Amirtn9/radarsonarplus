@@ -178,10 +178,18 @@ def delivery_policy(db, owner, event, event_key=""):
         return True, False
     from pro_jobs import quiet_now
     prefs = settings(db, owner)
-    flag = {'config_down': 'notify_down', 'config_recovery': 'notify_recovery',
+    flag = {'config_unmeasured':'notify_down','config_measured':'notify_recovery','config_down': 'notify_down', 'config_recovery': 'notify_recovery',
             'config_speed':'speed_checks', 'config_score': 'notify_score', 'config_report': 'report_enabled'}.get(event)
     parts = event_key.split(':')
     enabled = bool(prefs['enabled'] and flag and prefs[flag])
+    if event in ('config_unmeasured','config_measured'):
+        if len(parts)!=4 or parts[0]!='coverage' or not parts[1].isdigit() or not parts[2].isdigit():
+            return False,False
+        cid=int(parts[1])
+        enabled=enabled and prefs['scheduled'] and cid not in prefs['muted_config_ids'] and bool(db.execute(
+            '''SELECT 1 FROM tunnel_configs c JOIN config_alert_state a ON a.config_id=c.id AND a.region='coverage'
+                WHERE c.owner_id=%s AND c.id=%s AND c.config_revision=%s AND c.monitoring_enabled
+                AND (a.stable_status='missing')=%s''',(owner,cid,int(parts[2]),event=='config_unmeasured'),fetch='one'))
     if event=='config_speed' and not prefs['scheduled']:return False,False
     if enabled and len(parts)>=4 and parts[0]=='config' and parts[1].isdigit() and parts[2].isdigit():
         cid, metric = int(parts[1]), int(parts[2])
@@ -348,6 +356,40 @@ async def config_alert_job(context):
         _running = False
 
 
+def record_coverage(db,owner,row,measured):
+    """Keep inconclusive scheduled attempts outside health metrics and uptime."""
+    import uuid
+    cid=row['id']
+    with db.get_connection() as (conn,cur):
+        cur.execute("""SELECT c.name,c.catalog_changed_at,p.failure_threshold,p.muted_config_ids,
+            p.notify_down,p.notify_recovery FROM tunnel_configs c
+            JOIN config_alert_settings p ON p.owner_id=c.owner_id
+            WHERE c.id=%s AND c.owner_id=%s AND c.config_revision=%s AND c.monitoring_enabled
+              AND p.enabled AND p.scheduled FOR UPDATE OF c""",(cid,owner,row['config_revision']))
+        cfg=cur.fetchone()
+        if not cfg:
+            conn.commit()
+            return
+        cur.execute("""INSERT INTO config_alert_state(config_id,region) VALUES(%s,'coverage')
+            ON CONFLICT DO NOTHING""",(cid,))
+        cur.execute("""SELECT failures,stable_status,source_changed_at FROM config_alert_state
+            WHERE config_id=%s AND region='coverage' FOR UPDATE""",(cid,))
+        old=cur.fetchone()
+        same=old['source_changed_at']==cfg['catalog_changed_at']
+        warned=same and old['stable_status']=='missing'
+        count=0 if measured else min(10000,1+(old['failures'] if same else 0))
+        missing=not measured and (warned or count>=cfg['failure_threshold'])
+        cur.execute("""UPDATE config_alert_state SET failures=%s,stable_status=%s,source_changed_at=%s
+            WHERE config_id=%s AND region='coverage'""",(count,'missing' if missing else 'unknown',cfg['catalog_changed_at'],cid))
+        if missing!=warned and cid not in cfg['muted_config_ids'] and cfg['notify_down' if missing else 'notify_recovery']:
+            event='config_unmeasured' if missing else 'config_measured'
+            text=(f'⚠️ {count} سنجش متوالی بدون نتیجه معتبر؛ قطعی تأیید نشده است.'
+                  if missing else '🔎 سنجش دوباره نتیجه معتبر داد؛ وضعیت اتصال جداگانه گزارش می‌شود.')
+            _enqueue(cur,owner,f"coverage:{cid}:{row['config_revision']}:{uuid.uuid4().hex}",event,
+                     f"{text}\\nکانفیگ #{cid} · {str(cfg['name'])[:80]}")
+        conn.commit()
+
+
 async def scheduled_config_probe_job(context):
     global _probing
     if _probing:
@@ -371,9 +413,14 @@ async def scheduled_config_probe_job(context):
                             'SELECT 1 FROM config_alert_settings WHERE owner_id=%s AND enabled AND scheduled AND speed_checks',
                             (owner,),fetch='one'))
                     ok, data = await asyncio.wait_for(tunnel_manager._test_via_ws(monitor, row['link'], size=1 if measure else .25, timeout=65,owner_id=owner), timeout=85)
-                    if ok and isinstance(data, dict) and data.get('status') in ('OK', 'Fail'):
+                    valid=bool(ok and isinstance(data,dict) and data.get('status') in ('OK','Fail')
+                               and not data.get('error_code') and not data.get('error'))
+                    if valid:
                         await asyncio.to_thread(_record, owner, row['id'], f"scheduled:{monitor['id']}",
                                                 data, pro, row['config_revision'])
+                    await asyncio.to_thread(record_coverage,pro.db,owner,row,valid)
+                except asyncio.TimeoutError:
+                    await asyncio.to_thread(record_coverage,pro.db,owner,row,False)
                 except Exception:
                     log.warning('Scheduled config test unavailable config=%s', row['id'])
 
@@ -384,14 +431,16 @@ async def scheduled_config_probe_job(context):
             if not allowed:
                 continue
             monitor = await asyncio.to_thread(select_monitor_row, pro.db, owner, SUPER_ADMIN_ID)
-            if not monitor:
-                continue
             configs = await asyncio.to_thread(pro.db.execute, '''SELECT id,link,config_revision FROM tunnel_configs
                 WHERE owner_id=%s AND monitoring_enabled=TRUE AND sonar_monitor_allowed(owner_id,'configs',id) AND type IN ('single','sub_item','json') ORDER BY (id>%s) DESC,id LIMIT 8''',
                 (owner, owner_row['last_config_id']), fetch='all')
             if configs:
                 await asyncio.to_thread(pro.db.execute, 'UPDATE config_alert_settings SET last_config_id=%s WHERE owner_id=%s', (configs[-1]['id'], owner))
-                tasks.extend(probe(cfg, monitor, owner, owner_row.get("speed_checks",False)) for cfg in configs)
+                if monitor:
+                    tasks.extend(probe(cfg, monitor, owner, owner_row.get("speed_checks",False)) for cfg in configs)
+                else:
+                    for cfg in configs:
+                        await asyncio.to_thread(record_coverage,pro.db,owner,cfg,False)
         if tasks:
             await asyncio.gather(*tasks)
         await asyncio.to_thread(consume_metrics, pro.db)

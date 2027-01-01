@@ -54,9 +54,12 @@ async def check_versions(rows):
         async with semaphore:
             try:
                 stats=await asyncio.wait_for(ServerMonitor.ws_send_command(row['ip'],
-                    int(row['ws_port']),None,{'action':'get_stats'},timeout=7),timeout=10)
+                    int(row['ws_port']),None,{'action':'get_stats','verify_files':True},timeout=7),timeout=10)
             except Exception:stats=None
         result=compare_agent(stats,PROJECT_VERSION,expected,2)
+        result['files']='unknown'
+        if expected and isinstance(stats,dict) and stats.get('status')=='Online' and 'disk_build' in stats:
+            result['files']='current' if stats['disk_build']==expected else 'different'
         for key,target in (('xray_version',lock['version']),('xray_compat_version',lock['compatibility']['version'])):
             installed=result.get(key)
             result[key+'_state']='unknown' if not installed else 'current' if installed==target else 'different'

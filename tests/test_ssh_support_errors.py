@@ -151,3 +151,29 @@ def test_server_add_preflight_name_error_is_reported_and_not_reraised(monkeypatc
     status.edit_text.assert_awaited_once()
     assert "SSH_CONNECTION_FAILED: NameError" in status.edit_text.await_args.args[0]
     assert "ذخیره نشد" in status.edit_text.await_args.args[0]
+
+
+    # A rejected login must not save the server or reuse the rejected secret.
+    namespace['GET_USER'] = 14
+    namespace['ServerMonitor'].check_ssh_connection = object()
+    namespace['run_sync'] = AsyncMock(side_effect=[[], {'status':'Offline','error':'AUTH_FAILED: hidden'}])
+    update.effective_chat = types.SimpleNamespace(type='private')
+    context.user_data['ssh_candidate'] = {'fingerprint': 'synthetic'}
+    assert asyncio.run(namespace['_complete_server_add'](update, context)) == 14
+    assert 'password' not in context.user_data['srv']
+    assert 'ssh_candidate' not in context.user_data
+    assert 'hidden' not in status.edit_text.await_args.args[0]
+
+
+def test_key_only_is_distinct_from_password_rejection(monkeypatch):
+    from ssh_credentials import paramiko_auth_kwargs
+    support, _, auth = _load_ssh_support(monkeypatch)
+
+    class BadMethod(auth):
+        allowed_types = ['publickey']
+
+    support.paramiko.BadAuthenticationType = BadMethod
+    message = support.describe_ssh_error(BadMethod('hidden'))
+    assert message.startswith('AUTH_FAILED:') and 'فقط کلید' in message and 'hidden' not in message
+    assert 'فقط کلید' not in support.describe_ssh_error(auth('hidden'))
+    assert paramiko_auth_kwargs('test!%+', support.paramiko) == {'password': 'test!%+'}

@@ -278,6 +278,49 @@
    for(const j of jobs.slice(0,15))out.append(element('article',`#${j.id} · سرور ${j.server_id} · پورت ${j.requested_port} · ${j.state} / ${j.stage} ${j.error_code||''}`,'fleet-result'));
   }catch(err){byId('fleet-jobs').replaceChildren(element('p',err.message,'bad'));}
  }
+ let maintaining=false;
+ async function maintain(action){
+  if(!admin||maintaining)return;
+  const out=byId('fleet-audit-results');
+  const chosen=new Set(Array.from(document.querySelectorAll('#fleet-candidates input:checked'),x=>Number(x.value)));
+  maintaining=true;
+  let queued=0;
+  try{
+   out.replaceChildren(element('p','در حال دریافت فهرست مجاز…'));
+   const candidates=await request('/api/fleet/candidates');
+   const rows=candidates.filter(x=>x.installed&&(action!=='repair'||chosen.has(x.id)));
+   if(!rows.length){out.replaceChildren(element('p','Agent نصب‌شده‌ای برای این عملیات انتخاب نشده است.'));return;}
+   const ids=[], labels={current:'مطابق',different:'متفاوت یا ناقص',incompatible:'ناسازگار',unknown:'نامشخص'};
+   let build=null;
+   out.replaceChildren();
+   if(candidates.length>=500)out.append(element('p','فهرست محدود به ۵۰۰ سرور اول است.'));
+   for(let i=0;i<rows.length;i+=12){
+    const batch=rows.slice(i,i+12);
+    const report=await jsonPost('/api/fleet/versions',{server_ids:batch.map(x=>x.id)});
+    if(!report.expected_build||(build&&build!==report.expected_build))throw Error('بسته مرجع تغییر کرده یا ناقص است.');
+    build=report.expected_build;
+    if(!i)out.append(element('p','نسخه مرجع '+report.expected_version+' · '+build.slice(0,12)));
+    for(const row of batch){
+     const item=report.nodes.find(n=>n.id===row.id);
+     if(!item)throw Error('فهرست سرورها تغییر کرده است. دوباره بررسی کنید.');
+     out.append(element('p','#'+row.id+' '+row.name+' | اجرا: '+(labels[item.state]||'نامشخص')+' | فایل‌ها: '+(labels[item.files]||'نامشخص')));
+     if(action==='repair'||item.state!=='current'||item.files!=='current')ids.push(row.id);
+    }
+   }
+   if(action==='audit')return;
+   if(!ids.length){out.append(element('p','همه نسخه‌ها و فایل‌ها مطابق هستند.'));return;}
+   if(!await window.SonarUI.confirm('بازنصب بسته مرجع با پورت فعلی روی '+ids.length+' سرور، شامل موارد نامشخص یا سفارشی؟ فایل‌های Agent جایگزین می‌شوند و سرویس Agent مجدداً راه می‌افتد. شناسه‌ها: '+ids.join(', ')))return;
+   for(let i=0;i<ids.length;i+=12){
+    const result=await jsonPost('/api/fleet/install',{server_ids:ids.slice(i,i+12),maintenance_build:build,port_mode:'stored',confirmed:true});
+    queued+=result.count;
+   }
+   out.append(element('p',queued+' مورد در صف است. موفقیت نهایی با بررسی فایل و اتصال امن مشخص می‌شود.'));
+  }catch(err){out.append(element('p','توقف عملیات پس از تأیید صف برای '+queued+' مورد. '+err.message,'bad'));}
+  finally{maintaining=false;}
+ }
+ for(const [id,action] of [['fleet-audit-files','audit'],['fleet-update-all','update'],['fleet-repair','repair']]){
+  byId(id)?.addEventListener('click',()=>maintain(action));
+ }
  byId('fleet-install-run')?.addEventListener('click',async()=>{
    const ids=Array.from(document.querySelectorAll('#fleet-candidates input:checked')).map(x=>Number(x.value));
    if(!ids.length){toast('یک یا چند سرور را انتخاب کنید');return;}
@@ -287,7 +330,7 @@
  });
  const parent=window.SonarNext?.loadFleet;
  if(parent){window.SonarNext.loadFleet=async()=>{await Promise.all([parent(),loadInstall()]);};}
- setInterval(()=>{if(!document.hidden&&state.tab==='fleet'&&admin)loadInstall();},30000);
+ setInterval(()=>{if(!document.hidden&&state.tab==='fleet'&&admin&&!maintaining&&!document.querySelector('#fleet-candidates input:checked'))loadInstall();},30000);
 })();
 
 // Administrator-only measured WSS/SSH-relay traffic. No raw credentials exposed.
