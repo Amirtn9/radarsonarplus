@@ -46,11 +46,13 @@ async def team_home(update,context):
     leader=await run_sync(service().owner,actor)
     txt=('👥 <b>فضای کاری مشترک</b>\n\n'
          'در این بخش می‌توانید سرورها، کانفیگ‌ها، گروه‌ها و تنظیمات فنی را با همکاران به اشتراک بگذارید.\n'
-         'ادغام فقط با موافقت فرد دعوت‌شده انجام می‌شود. پس از ادغام، جداسازی خودکار اطلاعات وجود ندارد.\n\n'
+         'ادغام فقط با موافقت فرد دعوت‌شده انجام می‌شود. اعضا پس از خروج فضای مستقل خواهند داشت؛ منابع منتقل‌شده در تیم باقی می‌مانند.\n\n'
          f'👤 مدیر فضا: <code>{leader}</code>\n'
          f'👥 اعضا: {len(members)}\n' + '\n'.join(f'• <code>{m}</code>' for m in members[:20]) +
          '\n\n💳 اعتبار، کیف پول و پرداخت‌های هر حساب خصوصی باقی می‌ماند.')
     buttons=[[B('🤝 درخواست هم‌گروهی',callback_data='ui_team_invite')]] if actor==leader else []
+    if actor!=leader:
+        buttons.append([B('🚪 خروج از تیم',callback_data='ui_team_leave')])
     buttons += [[B('⬅️ حساب و تیم',callback_data='v6_account')],[B('🏠 صفحه اصلی',callback_data='main_menu')]]
     await show(update,txt,M(buttons))
 
@@ -82,7 +84,7 @@ async def invite_submit(update,context):
          f'👤 <b>{name}</b> (شناسه <code>{actor.id}</code>) از شما درخواست همکاری کرده است.\n\n'
          'در صورت تأیید، سرورها (همراه اطلاعات SSH)، کانفیگ‌ها، گروه‌ها و تنظیمات فنی شما به فضای کاری ایشان منتقل می‌شوند. '
          'از آن پس اضافه‌کردن یا حذف منابع برای هر دو نفر اعمال می‌شود. اگر تنظیماتی متناقض باشد، مقدار مدیر فضای کاری اولویت دارد.\n'
-         '⚠️ هر عضو می‌تواند سرور مشترک را ویرایش یا حذف کند. پس از ادغام، جداسازی خودکار اطلاعات امکان‌پذیر نیست.\n'
+         '⚠️ اعضای دارای نقش مدیریتی می‌توانند سرور مشترک را ویرایش یا حذف کنند. پس از خروج، منابع منتقل‌شده در تیم باقی می‌مانند و عضو فضای مستقل خواهد داشت.\n'
          '💳 کیف پول و اطلاعات پرداخت مشترک نمی‌شود.\n\n'
          'آیا با ادغام موافق هستید؟')
     kb=M([[B('✅ تأیید ادغام',callback_data=f'ui_team_yes_{request_id}')],
@@ -99,11 +101,24 @@ async def invite_submit(update,context):
 
 async def decide(update,context):
     raw=update.callback_query.data.split('_')
-    accept=raw[2]=='yes'
+    if raw[2]=='yes':
+        await show(update,'⚠️ <b>تأیید نهایی ادغام اطلاعات</b>\n\n'
+            'با عضویت در این تیم، سرورها، تنظیمات فنی و کانفیگ‌های شما با فضای تیم ادغام می‌شوند. '
+            'اعضای دارای دسترسی مدیریتی می‌توانند منابع مشترک را مدیریت یا حذف کنند.\n\n'
+            'پس از خروج، منابع ادغام‌شده در تیم می‌مانند و فضای مستقل جدیدی برای شما در نظر گرفته می‌شود. '
+            'کیف پول، پرداخت‌ها و اشتراک شخصی شما منتقل یا پاک نمی‌شوند.\n\n'
+            'آیا از این ادغام مطمئن هستید؟',
+            M([[B('✅ تأیید نهایی ادغام',callback_data=f'ui_team_confirm_{int(raw[3])}')],
+               [B('❌ رد درخواست',callback_data=f'ui_team_no_{int(raw[3])}')]]))
+        return
+    accept=raw[2]=='confirm'
     try:
         owner,accepted=await run_sync(service().decide,update.effective_user.id,int(raw[3]),accept)
     except WorkspaceError as exc:
         await show(update,'❌ '+html.escape(str(exc)),back('ui_team_home'))
+        return
+    except Exception:
+        await show(update,'❌ ادغام ثبت نشد. اطلاعات قبلی محفوظ است؛ وضعیت ظرفیت اشتراک و دیتابیس را بررسی کنید.',back('ui_team_home'))
         return
     if accepted:
         await show(update,'✅ <b>ادغام انجام شد.</b>\n\nاکنون فهرست سرورها، کانفیگ‌ها و تنظیمات فنی برای همه اعضا یکسان است.',back('ui_team_home'))
@@ -112,6 +127,27 @@ async def decide(update,context):
         await show(update,'درخواست رد شد. هیچ داده‌ای منتقل نشد.',back('ui_team_home'))
         try: await context.bot.send_message(owner,f'❌ کاربر {update.effective_user.id} درخواست هم‌گروهی را رد کرد.')
         except Exception: pass
+
+
+async def leave_team(update,context):
+    if update.callback_query.data=='ui_team_leave':
+        await show(update,'⚠️ <b>خروج از فضای مشترک</b>\n\n'
+            'دسترسی شما به منابع مشترک قطع می‌شود. سرورها، کانفیگ‌ها و تنظیمات منتقل‌شده در تیم باقی می‌مانند. '
+            'حساب شخصی، پرداخت‌ها و اشتراک مستقل شما حفظ می‌شوند. ادامه می‌دهید؟',
+            M([[B('✅ خروج از تیم',callback_data='ui_team_leave_confirm')],
+               [B('❌ انصراف',callback_data='ui_team_home')]]))
+        return
+    try:
+        await run_sync(service().leave,update.effective_user.id)
+    except WorkspaceError as exc:
+        await show(update,'❌ '+html.escape(str(exc)),back('ui_team_home'))
+        return
+    except Exception:
+        await show(update,'❌ خروج ثبت نشد؛ دوباره تلاش کنید.',back('ui_team_home'))
+        return
+    context.user_data.pop('pro_workspace',None)
+    context.user_data.pop('fleet_checked',None)
+    await show(update,'✅ شما از تیم جدا شدید. منابع تیم حفظ شده و اکنون می‌توانید منابع مستقل خود را ثبت کنید.',back('ui_team_home'))
 
 
 def server_heading(server, title):
@@ -244,7 +280,8 @@ async def cancel_ip(update,context):
 
 def register(app):
     app.add_handler(CQ(team_home,pattern='^ui_team_home$'),group=0)
-    app.add_handler(CQ(decide,pattern=r'^ui_team_(yes|no)_[0-9]+$'),group=0)
+    app.add_handler(CQ(decide,pattern=r'^ui_team_(yes|no|confirm)_[0-9]+$'),group=0)
+    app.add_handler(CQ(leave_team,pattern=r'^ui_team_leave(?:_confirm)?$'),group=0)
     app.add_handler(CQ(server_tools,pattern=r'^ui_server_tools_[0-9]+$'),group=0)
     app.add_handler(CQ(server_settings,pattern=r'^ui_server_settings_[0-9]+$'),group=0)
     app.add_handler(CQ(delete_confirm,pattern=r'^ui_delete_[0-9]+$'),group=0)

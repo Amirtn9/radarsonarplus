@@ -10,6 +10,8 @@ class Invite(BaseModel):
     role:Literal['manager','technical','monitor','server','viewer','auditor']
 class Decide(BaseModel):
     accept:bool
+class LeaveWorkspace(BaseModel):
+    confirmed:bool=False
 class Role(BaseModel):
     role:Literal['manager','technical','monitor','server','viewer','auditor','remove']
 class Maintenance(BaseModel):
@@ -44,6 +46,23 @@ def router(store,actor,guarded):
     @api.get('/workspaces')
     async def workspaces(uid:int=Depends(actor)):
         return await guarded(store.db.execute,'SELECT owner_id,role FROM pro_team WHERE member_id=%s ORDER BY owner_id',(uid,),'all')
+    @api.get('/workspaces/membership')
+    async def workspace_membership(uid:int=Depends(actor)):
+        from workspace_service import WorkspaceService
+        def read():
+            service=WorkspaceService(store.db)
+            owner=service.owner(uid)
+            return {'owner':owner,'can_leave':owner!=uid,'members':len(service.members(uid))}
+        return await guarded(read)
+    @api.post('/workspaces/leave')
+    async def leave_workspace(body:LeaveWorkspace,uid:int=Depends(actor)):
+        if not body.confirmed:raise HTTPException(400,'تأیید خروج از فضای مشترک لازم است')
+        from workspace_service import WorkspaceService,WorkspaceError
+        def detach():
+            try:WorkspaceService(store.db).leave(uid)
+            except WorkspaceError as exc:raise HTTPException(409,str(exc))
+            return {'ok':True,'workspace':uid}
+        return await guarded(detach)
     @api.get('/invites')
     async def invites(uid:int=Depends(actor)):return await guarded(ctl().invites,uid)
     @api.post('/invites')

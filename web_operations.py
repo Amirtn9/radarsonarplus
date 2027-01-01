@@ -88,6 +88,16 @@ def safe_config(link,kind):
 def make_router(store,actor,guarded,admin_id):
     r=APIRouter(prefix='/api/operations',tags=['operations'])
 
+    def metadata_owner(uid,server_id):
+        # Application inventory management is not authorization to use another
+        # customer's SSH credentials or to install software on their machine.
+        if admin_id and int(uid)==int(admin_id):
+            row=store.db.execute('SELECT owner_id FROM servers WHERE id=%s',
+                                 (int(server_id),),fetch='one')
+            if not row:raise PermissionError('Server not found')
+            return int(row['owner_id'])
+        return int(store.db.workspace_owner(uid))
+
     @r.post('/server/probe')
     async def probe_server(body:ServerProbe,uid:int=Depends(actor)):
         from control_store import Control
@@ -263,7 +273,7 @@ def make_router(store,actor,guarded,admin_id):
     @r.post('/server/{server_id}/enabled')
     async def set_server_enabled(server_id:int,body:EnableServer,uid:int=Depends(actor)):
         def update():
-            owner=int(store.db.workspace_owner(uid))
+            owner=metadata_owner(uid,server_id)
             row=store.db.execute('UPDATE servers SET is_active=%s WHERE id=%s AND owner_id=%s RETURNING id',
               (1 if body.enabled else 0,server_id,owner),fetch='one')
             if not row:raise PermissionError('Server is not in your workspace')
@@ -281,7 +291,7 @@ def make_router(store,actor,guarded,admin_id):
     @r.post('/server/{server_id}/group')
     async def move_server(server_id:int,body:MoveGroup,uid:int=Depends(actor)):
         def update():
-            owner=int(store.db.workspace_owner(uid))
+            owner=metadata_owner(uid,server_id)
             if body.group_id and not store.db.execute(
                 'SELECT 1 AS ok FROM groups WHERE id=%s AND owner_id=%s',
                 (body.group_id,owner),fetch='one'):
@@ -296,7 +306,7 @@ def make_router(store,actor,guarded,admin_id):
     async def rename_server(server_id:int,body:RenameServer,uid:int=Depends(actor)):
         if not valid_label(body.name):raise HTTPException(status_code=400,detail='Invalid server name')
         def update():
-            owner=int(store.db.workspace_owner(uid))
+            owner=metadata_owner(uid,server_id)
             row=store.db.execute('UPDATE servers SET name=%s WHERE id=%s AND owner_id=%s RETURNING id',
                 (body.name,server_id,owner),fetch='one')
             if not row:raise PermissionError('Server is not in your workspace')
@@ -379,12 +389,15 @@ def make_router(store,actor,guarded,admin_id):
     async def delete_server(server_id:int,body:DeleteConfirmation,uid:int=Depends(actor)):
         if server_id!=body.confirm_id:raise HTTPException(status_code=400,detail='Confirmation server ID does not match')
         def remove():
-            owner=int(store.db.workspace_owner(uid))
+            owner=metadata_owner(uid,server_id)
             row=store.db.execute('SELECT id,name FROM servers WHERE id=%s AND owner_id=%s',
                                  (server_id,owner),fetch='one')
             if not row:raise PermissionError('This server is not in your workspace')
             if row['name']!=body.confirm_name:raise ValueError('Server name confirmation does not match')
-            store.db.delete_server(server_id,uid)
+            # Compare the confirmed name and owner again in the mutation.
+            deleted=store.db.execute('DELETE FROM servers WHERE id=%s AND owner_id=%s AND name=%s RETURNING id',
+                                (server_id,owner,body.confirm_name),fetch='one')
+            if not deleted:raise ValueError('Server changed before deletion; confirm again')
         await guarded(remove)
         return {'ok':True,'server_id':server_id,'message':'Delete requested for workspace; all linked members are affected.'}
 

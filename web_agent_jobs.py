@@ -46,14 +46,24 @@ def queue(db, uid, server_id, ws_port, admin_id,rotate_token=False):
         raise PermissionError('Server is not in your workspace')
     owner = int(saved['owner_id'])
     from pro_store import ProStore
-    if int(uid)!=int(admin_id):
+    if int(uid)!=int(admin_id) or owner!=int(admin_id):
         role=ProStore(db).require(uid,owner,True)
         if role not in ('owner','manager','technical'):raise PermissionError('Technical administrator required')
-    row = db.execute('''INSERT INTO web_agent_install_jobs(server_id,owner_id,requested_by,port,rotate_token)
-        VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id''',
-        (int(server_id),owner,int(uid),port,bool(rotate_token)),fetch='one')
-    if not row:raise ValueError('An Agent installation is already queued or running')
-    return int(row['id'])
+    with db.get_connection() as (conn,cur):
+        # Match the fleet queue's server-row lock to prevent overlapping
+        # installations on the same saved server across both entry points.
+        cur.execute("SELECT id FROM servers WHERE id=%s AND owner_id=%s AND is_active=1 FOR UPDATE",(int(server_id),owner))
+        if not cur.fetchone():raise PermissionError('Active server required')
+        cur.execute("""SELECT 1 FROM monitor_fleet_install_jobs WHERE server_id=%s
+            AND state IN ('queued','running') LIMIT 1""",(int(server_id),))
+        if cur.fetchone():raise ValueError('A fleet installation is already queued or running')
+        cur.execute('''INSERT INTO web_agent_install_jobs(server_id,owner_id,requested_by,port,rotate_token)
+            VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id''',
+            (int(server_id),owner,int(uid),port,bool(rotate_token)))
+        row=cur.fetchone()
+        if not row:raise ValueError('An Agent installation is already queued or running')
+        conn.commit()
+        return int(row['id'])
 
 
 def list_for_server(db, uid, server_id, admin_id):
@@ -103,7 +113,7 @@ def process_one(db, job):
         from settings import SUPER_ADMIN_ID
         from pro_store import ProStore
         requested=int(job.get('requested_by') or job['owner_id'])
-        if requested!=SUPER_ADMIN_ID:
+        if requested!=SUPER_ADMIN_ID or int(job['owner_id'])!=SUPER_ADMIN_ID:
             role=ProStore(db).require(requested,job['owner_id'],True)
             if role not in ('owner','manager','technical'):raise PermissionError('Technical administrator required')
         def progress(stage, detail):

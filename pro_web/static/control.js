@@ -8,7 +8,18 @@
  const select=(parent,label,options)=>{const l=el('label',label),s=el('select');for(const [value,text] of options){const o=el('option',text);o.value=value;s.append(o);}l.append(s);parent.append(l);return s;};
  async function team(){
   const root=document.getElementById('team');if(!root)return;document.getElementById('team-form')?.setAttribute('hidden','');
-  const p=panel(root,'control-team','دعوت و دسترسی تیم');p.append(el('p','دعوت فقط با تأیید گیرنده فعال می‌شود. منابع شخصی اعضا ادغام یا جابه‌جا نمی‌شوند.'));
+  const p=panel(root,'control-team','دعوت و دسترسی تفویض‌شده');p.append(el('p','دعوت تفویض دسترسی فقط با تأیید گیرنده فعال می‌شود. این نوع دعوت منابع شخصی را ادغام نمی‌کند.'));
+  const membership=await request('/api/control/workspaces/membership');
+  if(membership.can_leave){
+   const shared=panel(root,'control-shared-workspace','فضای کاری ادغام‌شده');
+   shared.append(el('p','منابع فنی مشترک پس از خروج در تیم باقی می‌مانند. حساب مالی و اشتراک شخصی شما حفظ می‌شود.'));
+   shared.append(button('خروج از فضای مشترک',async()=>{
+    if(!await window.SonarUI.confirm('دسترسی شما به منابع تیم قطع شود و فضای مستقل باز شود؟ منابع مشترک به حساب شما کپی نمی‌شوند.'))return;
+    await jsonPost('/api/control/workspaces/leave',{confirmed:true});
+    activeWorkspace='';state.selectedConfigs.clear();try{sessionStorage.removeItem('sonar-workspace');}catch{}
+    window.location.reload();
+   }));
+  }else document.getElementById('control-shared-workspace')?.remove();
   const f=el('form');f.className='billing-form';const member=input(f,'شناسه عددی تلگرام عضو','number'),role=select(f,'نقش',Object.entries(roles));const submit=el('button','ارسال دعوت');submit.type='submit';f.append(submit);p.append(f);
   f.onsubmit=async e=>{e.preventDefault();submit.disabled=true;try{await jsonPost('/api/control/invites',{member_id:Number(member.value),role:role.value});toast('دعوت ثبت شد؛ گیرنده باید در حساب خود تأیید کند.');await team();}catch(error){toast(error.message);}finally{submit.disabled=false;}};
   const me=await request('/api/me');for(const invite of await request('/api/control/invites')){const line=el('article',`دعوت ${invite.owner_id} ← ${invite.member_id} · ${roles[invite.role]}`);line.className='item';if(invite.member_id===me.id)for(const [yes,title] of [[true,'پذیرش'],[false,'رد']])line.append(button(title,async()=>{await jsonPost(`/api/control/invites/${invite.id}/decision`,{accept:yes});await team();await workspaces();}));p.append(line);}

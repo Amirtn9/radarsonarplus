@@ -24,7 +24,7 @@ def _registry():
     from monitor_fleet import install_job_schema, install_schema as monitor_fleet_schema
     from pro_store import install_schema as pro_store_schema, install_server_alert_preferences
     from service_monitor import install_schema as service_monitor_schema
-    from subscription_health import install_schema as subscription_health_schema
+    from subscription_health import install_schema as subscription_health_schema, install_scoped_config_identity
     from web_agent_jobs import install_schema as web_agent_jobs_schema
     from web_login import install_schema as web_login_schema, install_security_schema as web_security_schema
     from web_login import install_session_schema
@@ -65,6 +65,7 @@ def _registry():
         (23, "server_alert_preferences", install_server_alert_preferences),
         (24, "config_observation_reliability", install_observation_reliability),
         (25, "financial_event_dates", install_financial_event_dates),
+        (26, "scoped_config_identity", install_scoped_config_identity),
     )
 
 

@@ -273,9 +273,8 @@ def clear_relay_affinity(db, target_key, server_id=None):
 
 def offer(db, uid, server_id, enabled):
     uid=int(uid);server_id=int(server_id)
-    owner=int(db.workspace_owner(uid))
     with db.get_connection() as (conn,cur):
-        cur.execute('SELECT owner_id,location_type FROM servers WHERE id=%s AND owner_id=%s FOR UPDATE', (server_id,owner))
+        cur.execute('SELECT owner_id,location_type FROM servers WHERE id=%s AND owner_id=%s FOR UPDATE', (server_id,uid))
         row=cur.fetchone()
         if not row: raise PermissionError('Server outside workspace')
         if int(row['owner_id'])!=uid: raise PermissionError('Only the workspace owner may share its agent')
@@ -533,21 +532,58 @@ def install_job_schema(db):
         conn.commit()
 
 
+# Sharing a reciprocal workspace expressly includes technical administration.
+# It is distinct from an offer to use an already-installed public probe.
+INSTALL_SCOPE="""(s.owner_id=%s OR EXISTS (
+    SELECT 1 FROM sonar_workspaces w JOIN users u ON u.user_id=w.member_id
+    JOIN users root ON root.user_id=w.owner_id
+    WHERE w.member_id=%s AND w.owner_id=s.owner_id
+      AND u.is_banned=0 AND root.is_banned=0
+      AND NOT EXISTS (SELECT 1 FROM pro_team p WHERE p.owner_id=s.owner_id
+          AND p.member_id=w.member_id AND p.role NOT IN ('manager','technical'))
+))"""
+
+
+def install_candidates(db,admin_id):
+    return db.execute(f"""SELECT s.id,s.name,s.ip,s.ws_port,s.location_type,s.last_agent_status,s.port
+        FROM servers s WHERE s.is_active=1 AND s.location_type IN ('ir','ext')
+        AND {INSTALL_SCOPE}
+        ORDER BY CASE WHEN s.location_type='ir' THEN 0 ELSE 1 END,s.id LIMIT 500""",
+        (int(admin_id),int(admin_id)),fetch='all')
+
+
 def queue_installs(db,admin_id,server_ids,mode):
-    """No cross-account installation: owner must be the main admin."""
+    """Queue authorized servers; repeated requests reuse jobs."""
     import secrets
     if mode not in ('stored','automatic'):raise ValueError('Invalid port mode')
     ids=list(dict.fromkeys(int(n) for n in server_ids))
     if not ids or len(ids)>12:raise ValueError('Select 1–12 nodes')
     with db.get_connection() as (conn,cur):
-        cur.execute('SELECT id,ws_port,owner_id,location_type,is_active FROM servers WHERE id=ANY(%s) FOR UPDATE',(ids,))
+        cur.execute(f'''SELECT s.id,s.ws_port,s.owner_id,s.location_type,s.is_active,
+                       {INSTALL_SCOPE} AS install_allowed FROM servers s
+                       WHERE s.id=ANY(%s) ORDER BY s.id FOR UPDATE OF s''',
+                       (int(admin_id),int(admin_id),ids))
         rows=cur.fetchall()
-        if (len(rows)!=len(ids) or any(r['location_type'] not in ('ir','ext') or not r['is_active'] or int(r['owner_id'])!=int(admin_id) for r in rows)):
-            raise PermissionError('Bulk installation is allowed only on active servers owned by the main administrator; other owners must opt in and install their own Agent')
-        cur.execute("SELECT server_id FROM monitor_fleet_install_jobs WHERE server_id=ANY(%s) AND state IN ('queued','running')",(ids,))
-        if cur.fetchone():raise ValueError('An installation is already pending for at least one selected server')
+        if (len(rows)!=len(ids) or any(r['location_type'] not in ('ir','ext') or not r['is_active'] or not r['install_allowed'] for r in rows)):
+            raise PermissionError('Bulk installation requires an active server in an authorized technical workspace')
+        cur.execute("""SELECT id,server_id,requested_by,port_mode FROM monitor_fleet_install_jobs
+                       WHERE server_id=ANY(%s) AND state IN ('queued','running')
+                       ORDER BY id FOR UPDATE""",(ids,))
+        pending={}
+        for job in cur.fetchall():
+            sid=int(job['server_id'])
+            if sid in pending or int(job['requested_by'])!=int(admin_id) or job['port_mode']!=mode:
+                raise ValueError('An installation with a different request is already pending')
+            pending[sid]=int(job['id'])
+        # A second installation worker must not operate on the same host.
+        cur.execute("""SELECT 1 FROM web_agent_install_jobs WHERE server_id=ANY(%s)
+                       AND state IN ('pending','running') LIMIT 1""",(ids,))
+        if cur.fetchone():raise ValueError('An installation from the web panel is already pending')
         job_ids=[]
         for row in rows:
+            if int(row['id']) in pending:
+                job_ids.append(pending[int(row['id'])])
+                continue
             port=int(row['ws_port'] or 8080) if mode=='stored' else secrets.randbelow(40000)+20000
             cur.execute('''INSERT INTO monitor_fleet_install_jobs(server_id,requested_by,requested_port,port_mode)
                            VALUES(%s,%s,%s,%s) RETURNING id''',(row['id'],int(admin_id),port,mode))
@@ -599,8 +635,9 @@ async def fleet_install_job(context):
     job_id=task['id']
     try:
         server=await asyncio.to_thread(db.execute,
-          "SELECT * FROM servers WHERE id=%s AND is_active=1 AND location_type IN ('ir','ext') AND owner_id=%s",
-          (task['server_id'],int(SUPER_ADMIN_ID)),'one')
+          f"""SELECT s.* FROM servers s WHERE s.id=%s AND s.is_active=1
+              AND s.location_type IN ('ir','ext') AND {INSTALL_SCOPE}""",
+          (task['server_id'],int(SUPER_ADMIN_ID),int(SUPER_ADMIN_ID)),'one')
         if not server:
             await asyncio.to_thread(job_state,db,job_id,'not_found','failed','SERVER_NOT_FOUND');return
         def install():
@@ -629,11 +666,14 @@ async def fleet_install_job(context):
         actual_rtt=round((asyncio.get_running_loop().time()-start)*1000,1)
         if not valid_agent_stats(response):
             await asyncio.to_thread(job_state,db,job_id,'wss_unverified','needs_review','WSS_HEALTH_FAILED');return
-        await asyncio.to_thread(db.update_server_ws_port,int(server['id']),int(task['requested_port']),int(SUPER_ADMIN_ID))
-        await asyncio.to_thread(offer,db,int(SUPER_ADMIN_ID),int(server['id']),True)
-        await asyncio.to_thread(approve,db,int(SUPER_ADMIN_ID),int(server['id']),True)
-        await asyncio.to_thread(record_probe,db,int(server['id']),True,actual_rtt,response.get('cpu'),None,
-                                (response.get('capabilities') or {}).get('ssh_relay') is True)
+        await asyncio.to_thread(db.update_server_ws_port,int(server['id']),int(task['requested_port']),int(server['owner_id']))
+        # Team authorization lets the administrator install for that team, not
+        # publish its infrastructure to unrelated customers.
+        if int(server['owner_id'])==int(SUPER_ADMIN_ID):
+            await asyncio.to_thread(offer,db,int(SUPER_ADMIN_ID),int(server['id']),True)
+            await asyncio.to_thread(approve,db,int(SUPER_ADMIN_ID),int(server['id']),True)
+            await asyncio.to_thread(record_probe,db,int(server['id']),True,actual_rtt,response.get('cpu'),None,
+                                    (response.get('capabilities') or {}).get('ssh_relay') is True)
         from agent_traffic import record_sample
         try:await asyncio.to_thread(record_sample,db,int(server['id']),response)
         except Exception:
@@ -641,6 +681,9 @@ async def fleet_install_job(context):
             logging.getLogger(__name__).exception('Agent initial traffic sample failed')
         await asyncio.to_thread(job_state,db,job_id,'wss_verified','completed')
     except Exception as exc:
-        import logging
-        logging.getLogger(__name__).exception('Fleet installation failed')
-        await asyncio.to_thread(job_state,db,job_id,'failed','failed',type(exc).__name__)
+        logger.error('Fleet installation failed type=%s',type(exc).__name__)
+        try:
+            await asyncio.to_thread(job_state,db,job_id,'failed','failed',type(exc).__name__)
+        except (psycopg2.OperationalError, PoolError):
+            # Running jobs will be flagged for review after the stale timeout.
+            logger.warning('Fleet installation state could not be saved; operator review required')

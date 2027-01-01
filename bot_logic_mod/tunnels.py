@@ -630,7 +630,12 @@ async def handle_config_type_selection(update: Update, context: ContextTypes.DEF
 async def finalize_sub_adding(update: Update, context: ContextTypes.DEFAULT_TYPE):
     temp_link = context.user_data.get('temp_sub_link')
     # فراخوانی لاجیک از فایل جدید
-    await tunnel_manager.finalize_sub_adding(update, context, temp_link)
+    try:
+        await tunnel_manager.finalize_sub_adding(update, context, temp_link)
+    finally:
+        # Never retain a subscription access URL in the conversation after exit.
+        context.user_data.pop('temp_sub_link',None)
+        context.user_data.pop('temp_link',None)
 
     # بازگشت به منو
     await tunnel_list_menu(update, context)
@@ -1195,7 +1200,8 @@ async def show_account_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sub_type = "👑 مدیریت کل"
         expiry_str = "♾ نامحدود"
     else:
-        sub_type = "💎 پریمیوم (VIP)" if user['plan_type'] == 1 else "👤 عادی"
+        effective = getattr(db,"get_effective_user",db.get_user)(uid) or user
+        sub_type = "💎 پریمیوم (VIP)" if effective['plan_type'] in (1,2,3) else "👤 عادی"
         expiry_str = f"{time_left} روز مانده" if isinstance(time_left, int) else "نامحدود"
 
     # آمار سرورها

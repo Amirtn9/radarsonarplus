@@ -122,7 +122,7 @@ async def user_profile_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception: pass
     
     uid = update.effective_user.id
-    user = await run_sync(db.get_user,uid)
+    user = await run_sync(getattr(db,"get_effective_user",db.get_user),uid)
 
     if not user:
         await safe_edit_message(update, "❌ کاربر یافت نشد.")

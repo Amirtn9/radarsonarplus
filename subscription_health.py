@@ -25,6 +25,60 @@ def install_schema(db):
         conn.commit()
 
 
+
+def install_scoped_config_identity(db):
+    """Repair only a legacy, unconditional UNIQUE(link) on tunnel_configs.
+
+    The current identity is per owner, type, link and parent. Preserve rows,
+    all other constraints, and any index referenced by a foreign key or used
+    as replica identity. No CASCADE, no data deletion.
+    """
+    import logging
+    from psycopg2 import sql
+    from psycopg2.errors import DependentObjectsStillExist
+
+    log=logging.getLogger(__name__)
+    with db.get_connection() as (conn,cur):
+        cur.execute("""CREATE UNIQUE INDEX IF NOT EXISTS tunnel_configs_scoped_link_unique
+            ON tunnel_configs (owner_id,type,link,(COALESCE(parent_sub_id,0)))""")
+        # Confirm PostgreSQL can infer the scoped arbiter before removing an
+        # old uniqueness rule. EXPLAIN without ANALYZE does not insert rows.
+        cur.execute("""EXPLAIN (COSTS OFF) INSERT INTO tunnel_configs
+            (owner_id,type,link) SELECT NULL::BIGINT,'sub_source','' WHERE FALSE
+            ON CONFLICT (owner_id,type,link,(COALESCE(parent_sub_id,0))) DO NOTHING""")
+        cur.execute("""SELECT i.indexrelid, ns.nspname AS schema_name,
+            idx.relname AS index_name, c.conname AS constraint_name
+            FROM pg_index i
+            JOIN pg_class idx ON idx.oid=i.indexrelid
+            JOIN pg_namespace ns ON ns.oid=idx.relnamespace
+            JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attname='link'
+            LEFT JOIN pg_constraint c ON c.conindid=i.indexrelid AND c.contype='u'
+            WHERE i.indrelid='tunnel_configs'::regclass
+              AND i.indisunique AND i.indisvalid AND NOT i.indisprimary
+              AND NOT i.indisreplident AND i.indnkeyatts=1 AND i.indnatts=1
+              AND i.indkey[0]=a.attnum AND i.indpred IS NULL AND i.indexprs IS NULL
+              AND NOT EXISTS (SELECT 1 FROM pg_constraint fk
+                      WHERE fk.contype='f' AND fk.conindid=i.indexrelid)
+            ORDER BY i.indexrelid""")
+        legacy=cur.fetchall()
+        removed=0
+        for row in legacy:
+            cur.execute('SAVEPOINT scoped_link_repair')
+            try:
+                if row['constraint_name']:
+                    cur.execute(sql.SQL('ALTER TABLE tunnel_configs DROP CONSTRAINT {}').format(
+                        sql.Identifier(row['constraint_name'])))
+                else:
+                    cur.execute(sql.SQL('DROP INDEX {}.{}').format(
+                        sql.Identifier(row['schema_name']),sql.Identifier(row['index_name'])))
+                removed+=1
+            except DependentObjectsStillExist:
+                cur.execute('ROLLBACK TO SAVEPOINT scoped_link_repair')
+                log.warning('Legacy link uniqueness retained due to dependent objects; manual review required')
+            cur.execute('RELEASE SAVEPOINT scoped_link_repair')
+        conn.commit()
+        log.info('Scoped config identity verified; removed %s redundant legacy link-only uniqueness rules',removed)
+
 def mark(db,owner,sub_id,status,extracted=None,healthy=None,error=None):
     if status not in STATES:raise ValueError('Invalid subscription refresh state')
     # Only machine-safe error identifiers, never config links or remote response.

@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 25
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 26
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -1345,3 +1345,206 @@ def test_pending_single_registration_is_user_scoped_and_never_measured(isolated_
         {'owner_id':901,'last_status':'Pending','last_ping':None,'quality_score':0},
         {'owner_id':902,'last_status':'Pending','last_ping':None,'quality_score':0}]
     with pytest.raises(ValueError):tunnels._register_pending_single(901,'javascript:invalid')
+
+
+def test_subscription_registration_repairs_legacy_global_link_identity(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from tunnel_logic import TunnelLogic
+    from user_errors import UserError
+    db,_=isolated_database
+    db.execute('INSERT INTO users(user_id) VALUES(901),(902)')
+    # Emulate both known forms of a legacy global uniqueness rule, including
+    # non-default names that the original core migration would not remove.
+    db.execute('ALTER TABLE tunnel_configs ADD CONSTRAINT fixture_old_unique_url UNIQUE(link)')
+    db.execute('CREATE UNIQUE INDEX fixture_legacy_global_url ON tunnel_configs(link)')
+    db.execute('CREATE UNIQUE INDEX fixture_other_identity ON tunnel_configs(owner_id,name)')
+    logic=TunnelLogic();logic.db=db
+    source='https://example.test/fixture'
+    first=logic._register_sub_source(901,source,'first')
+    assert first
+    with pytest.raises(UserError,match='ساختار ثبت اشتراک'):
+        logic._register_sub_source(902,source,'second')
+    assert 'scoped_config_identity' in run_startup_migrations(db)
+    assert db.execute("SELECT to_regclass('fixture_old_unique_url') AS a,to_regclass('fixture_legacy_global_url') AS b,to_regclass('fixture_other_identity') AS c",fetch='one')=={'a':None,'b':None,'c':'fixture_other_identity'}
+    second=logic._register_sub_source(902,source,'second')
+    assert second!=first
+    assert logic._register_sub_source(901,source,'renamed')==first
+    rows=db.execute("SELECT id,owner_id,name,last_status,last_ping,quality_score FROM tunnel_configs ORDER BY owner_id",fetch='all')
+    assert [dict(r) for r in rows]==[
+        {'id':first,'owner_id':901,'name':'first','last_status':'Pending','last_ping':None,'quality_score':0},
+        {'id':second,'owner_id':902,'name':'second','last_status':'Pending','last_ping':None,'quality_score':0}]
+    # Repeated startup or migration must preserve every registered source.
+    assert run_startup_migrations(db)==[]
+    assert db.execute('SELECT COUNT(*) AS n FROM tunnel_configs',fetch='one')['n']==2
+
+
+def test_scoped_config_repair_preserves_unique_referenced_by_foreign_key(isolated_database):
+    from subscription_health import install_scoped_config_identity
+    from tunnel_logic import TunnelLogic
+    from user_errors import UserError
+    db,_=isolated_database
+    db.execute('INSERT INTO users(user_id) VALUES(901),(902)')
+    db.execute('ALTER TABLE tunnel_configs ADD CONSTRAINT fixture_referenced_link UNIQUE(link)')
+    db.execute('CREATE TABLE fixture_reference(link TEXT REFERENCES tunnel_configs(link))')
+    logic=TunnelLogic();logic.db=db
+    source='https://example.test/fixture'
+    first=logic._register_sub_source(901,source,'first')
+    db.execute('INSERT INTO fixture_reference(link) VALUES(%s)',(source,))
+    install_scoped_config_identity(db)
+    assert db.execute("SELECT to_regclass('fixture_referenced_link') AS idx",fetch='one')['idx']
+    assert db.execute('SELECT COUNT(*) AS n FROM fixture_reference',fetch='one')['n']==1
+    assert logic._register_sub_source(901,source,'first')==first
+    with pytest.raises(UserError,match='ساختار ثبت اشتراک'):
+        logic._register_sub_source(902,source,'second')
+
+
+def test_reciprocal_workspace_confirm_merge_shared_legacy_premium_and_leave(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from workspace_service import WorkspaceService, ACTOR_ID, WorkspaceError
+    from pro_store import ProStore
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("""INSERT INTO users(user_id,full_name,plan_type,server_limit,wallet_balance)
+                   VALUES(901,'Leader',0,2,111),(902,'Member',1,10,222),(903,'Other',0,2,333)""")
+    db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'leader fixture','192.0.2.1'),(902,'member fixture','192.0.2.2')")
+    db.execute("INSERT INTO settings(owner_id,key,value) VALUES(901,'shared','leader'),(902,'shared','member'),(902,'member_setting','fixture')")
+    db.execute("INSERT INTO tunnel_configs(owner_id,type,name,link) VALUES(902,'single','fixture','vless://synthetic-workspace-fixture')")
+    service=WorkspaceService(db)
+    req=service.request(901,902)
+    with pytest.raises(WorkspaceError):service.decide(903,req,True)
+    actor=ACTOR_ID.set(902)
+    try:
+        assert service.decide(902,req,True)==(901,True)
+        assert db.workspace_owner(902)==901
+        assert ProStore(db).role(902,901)=='manager'
+        assert db.workspace_server_limit(901)==db.workspace_server_limit(902)==12
+        assert db.get_effective_user(901)['plan_type']==db.get_effective_user(902)['plan_type']==1
+        assert db.get_user(901)['plan_type']==0
+        assert db.get_user(902)['wallet_balance']==222
+        assert db.execute("SELECT value FROM settings WHERE owner_id=901 AND key='member_setting'",fetch='one')['value']=='fixture'
+        assert db.execute("SELECT value FROM settings WHERE owner_id=901 AND key='shared'",fetch='one')['value']=='leader'
+        assert len(db.get_all_user_servers(902))==2
+        # Authenticated teammate can mutate a resource originally owned by the root.
+        db.execute("UPDATE servers SET name='team edited' WHERE owner_id=901 AND name='leader fixture'")
+        assert service.leave(902)==901
+        assert db.workspace_owner(902)==902
+        assert ProStore(db).role(902,901) is None
+        assert db.get_effective_user(901)['plan_type']==0
+        assert db.get_effective_user(902)['plan_type']==1
+        assert db.get_user(902)['wallet_balance']==222
+        assert db.get_all_user_servers(902)==[]
+        assert len(db.get_all_user_servers(901))==2
+        with pytest.raises(Exception,match='WORKSPACE_FORBIDDEN'):
+            db.execute("UPDATE servers SET name='forbidden' WHERE owner_id=901")
+    finally:ACTOR_ID.reset(actor)
+
+
+def test_workspace_merge_rollback_includes_membership(isolated_database):
+    from workspace_service import WorkspaceService,ACTOR_ID
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Leader'),(902,'Member')")
+    db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(902,'member fixture','192.0.2.2')")
+    db.execute("INSERT INTO settings(owner_id,key,value) VALUES(902,'fixture','value')")
+    svc=WorkspaceService(db);req=svc.request(901,902)
+    db.execute("""CREATE FUNCTION reject_fixture_merge() RETURNS trigger LANGUAGE plpgsql
+                  AS $$ BEGIN RAISE EXCEPTION 'fixture merge failure'; END $$""")
+    db.execute("CREATE TRIGGER z_reject_fixture BEFORE INSERT ON settings FOR EACH ROW EXECUTE FUNCTION reject_fixture_merge()")
+    token=ACTOR_ID.set(902)
+    try:
+        with pytest.raises(Exception,match='fixture merge failure'):svc.decide(902,req,True)
+    finally:ACTOR_ID.reset(token)
+    assert svc.owner(902)==902 and svc.members(901)==[901]
+    assert len(db.get_all_user_servers(902))==1 and not db.get_all_user_servers(901)
+    assert db.execute('SELECT state FROM sonar_workspace_requests WHERE id=%s',(req,),fetch='one')['state']=='pending'
+
+
+def test_admin_inventory_management_does_not_make_team_members_super_admin(isolated_database):
+    import asyncio
+    from fastapi import FastAPI,HTTPException
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from web_operations import make_router
+    from schema_migrations import run_startup_migrations
+    from workspace_service import ACTOR_ID
+    db,_=isolated_database;run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Admin'),(902,'Member'),(903,'Private owner')")
+    db.execute("INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(901,901),(902,901)")
+    sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(903,'fixture','192.0.2.3') RETURNING id",fetch='one')['id']
+    assert db.get_server_for_user(sid,901,901)['owner_id']==903
+    assert db.get_server_for_user(sid,902,901) is None
+    current={'uid':901}
+    async def guarded(fn,*args,**kwargs):
+        tok=ACTOR_ID.set(current['uid'])
+        try:return await asyncio.to_thread(fn,*args,**kwargs)
+        except PermissionError:raise HTTPException(403)
+        except ValueError:raise HTTPException(400)
+        finally:ACTOR_ID.reset(tok)
+    app=FastAPI();app.include_router(make_router(SimpleNamespace(db=db),lambda:current['uid'],guarded,901))
+    # The fixture SQL trigger's installation admin is the configured root.
+    db.execute("UPDATE sonar_installation SET admin_id=901 WHERE id=1")
+    with TestClient(app) as client:
+        assert client.post(f'/api/operations/server/{sid}/rename',json={'name':'admin changed'}).status_code==200
+        assert db.get_server_by_id(sid)['name']=='admin changed'
+        current['uid']=902
+        assert client.post(f'/api/operations/server/{sid}/rename',json={'name':'forged change'}).status_code==403
+        current['uid']=901
+        assert client.post(f'/api/operations/server/{sid}/enabled',json={'enabled':False}).status_code==200
+        assert not db.get_server_by_id(sid)['is_active']
+        assert client.post(f'/api/operations/server/{sid}/delete',json={'confirm_id':sid,'confirm_name':'wrong'}).status_code==400
+        assert client.post(f'/api/operations/server/{sid}/delete',json={'confirm_id':sid,'confirm_name':'admin changed'}).status_code==200
+        assert db.get_server_by_id(sid) is None
+
+
+def test_fleet_repeat_queue_is_idempotent_and_private_servers_remain_private(isolated_database):
+    from monitor_fleet import queue_installs,install_candidates
+    from web_agent_jobs import queue
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database;run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Admin'),(902,'Private owner')")
+    sid=db.execute("INSERT INTO servers(owner_id,name,ip,location_type,is_active,ws_port) VALUES(901,'owned','192.0.2.1','ir',1,8080) RETURNING id",fetch='one')['id']
+    other=db.execute("INSERT INTO servers(owner_id,name,ip,location_type,is_active) VALUES(902,'private','192.0.2.2','ext',1) RETURNING id",fetch='one')['id']
+    first=queue_installs(db,901,[sid],'stored')
+    assert first==queue_installs(db,901,[sid,sid],'stored')
+    assert db.execute('SELECT count(*) AS n FROM monitor_fleet_install_jobs',fetch='one')['n']==1
+    with pytest.raises(ValueError):queue_installs(db,901,[sid],'automatic')
+    with pytest.raises(PermissionError):queue_installs(db,901,[other],'stored')
+    assert db.execute('SELECT count(*) AS n FROM monitor_fleet_install_jobs',fetch='one')['n']==1
+    with pytest.raises(ValueError,match='fleet installation'):
+        queue(db,901,sid,8080,901)
+    with pytest.raises(PermissionError):
+        queue(db,901,other,8080,901)
+    # An explicitly shared team grants technical access, not global approval.
+    db.execute("INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(902,902),(901,902)")
+    assert {row['id'] for row in install_candidates(db,901)}=={sid,other}
+    job=queue_installs(db,901,[other],'stored')
+    assert len(job)==1
+    assert not db.execute("SELECT 1 FROM monitor_fleet_nodes WHERE server_id=%s",(other,),fetch='one')
+    db.execute('DELETE FROM sonar_workspaces WHERE member_id=901')
+    with pytest.raises(PermissionError):
+        queue_installs(db,901,[other],'stored')
+
+
+def test_workspace_leave_api_requires_confirmation_and_preserves_team(isolated_database):
+    from fastapi import FastAPI,HTTPException
+    from fastapi.testclient import TestClient
+    from control_api import router
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database;run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Leader'),(902,'Member')")
+    db.execute("INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(901,901),(902,901)")
+    sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'team fixture','192.0.2.1') RETURNING id",fetch='one')['id']
+    uid={'value':902}
+    async def guarded(fn,*args,**kwargs):return fn(*args,**kwargs)
+    app=FastAPI();app.include_router(router(ProStore(db),lambda:uid['value'],guarded))
+    with TestClient(app) as client:
+        assert client.get('/api/control/workspaces/membership').json()=={'owner':901,'can_leave':True,'members':2}
+        assert client.post('/api/control/workspaces/leave',json={'confirmed':False}).status_code==400
+        assert db.workspace_owner(902)==901
+        assert client.post('/api/control/workspaces/leave',json={'confirmed':True}).json()=={'ok':True,'workspace':902}
+        assert client.get('/api/control/workspaces/membership').json()=={'owner':902,'can_leave':False,'members':1}
+        assert db.get_server_by_id(sid)['owner_id']==901
+        uid['value']=901
+        assert client.post('/api/control/workspaces/leave',json={'confirmed':True}).status_code==409

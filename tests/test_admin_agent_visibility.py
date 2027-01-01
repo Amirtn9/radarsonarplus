@@ -260,3 +260,42 @@ def test_legacy_subscription_entry_uses_same_named_registration_flow(monkeypatch
     assert result==configs.GET_SUB_NAME
     assert context.user_data['temp_sub_link']=='https://example.test/fixture'
     update.message.reply_text.assert_awaited_once()
+
+
+def test_subscription_registration_db_failure_is_safe_and_does_not_probe(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock,Mock
+    import psycopg2
+    from tunnel_logic import TunnelLogic
+    logic=TunnelLogic()
+    logic.db=SimpleNamespace(workspace_owner=lambda _:7)
+    register=Mock(side_effect=psycopg2.OperationalError('synthetic sensitive value'))
+    monitor=Mock()
+    monkeypatch.setattr(logic,'_register_sub_source',register)
+    monkeypatch.setattr(logic,'_get_active_monitor',monitor)
+    status=SimpleNamespace(edit_text=AsyncMock())
+    update=SimpleNamespace(effective_user=SimpleNamespace(id=7),
+        message=SimpleNamespace(text='fixture',reply_text=AsyncMock(return_value=status)))
+    asyncio.run(logic.finalize_sub_adding(update,SimpleNamespace(),'https://example.test/fixture'))
+    monitor.assert_not_called()
+    msg=status.edit_text.call_args.args[0]
+    assert 'دیتابیس' in msg and 'synthetic sensitive value' not in msg
+
+
+def test_subscription_saved_before_agent_lookup_failure(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock,Mock
+    import psycopg2
+    from tunnel_logic import TunnelLogic
+    logic=TunnelLogic()
+    logic.db=SimpleNamespace(workspace_owner=lambda _:7)
+    monkeypatch.setattr(logic,'_register_sub_source',Mock(return_value=22))
+    monkeypatch.setattr(logic,'_get_active_monitor',Mock(side_effect=psycopg2.OperationalError('fixture')))
+    mark=AsyncMock()
+    monkeypatch.setattr(logic,'_refresh_state',mark)
+    status=SimpleNamespace(edit_text=AsyncMock())
+    update=SimpleNamespace(effective_user=SimpleNamespace(id=7),
+        message=SimpleNamespace(text='fixture',reply_text=AsyncMock(return_value=status)))
+    asyncio.run(logic.finalize_sub_adding(update,SimpleNamespace(),'https://example.test/fixture'))
+    mark.assert_awaited_once_with(7,22,'waiting_agent')
+    assert 'اشتراک ذخیره شد' in status.edit_text.call_args.args[0]

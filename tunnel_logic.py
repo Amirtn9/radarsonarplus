@@ -246,17 +246,40 @@ class TunnelLogic:
         return select_monitor_row(self.db,int(uid or SUPER_ADMIN_ID),SUPER_ADMIN_ID)
 
     def _register_sub_source(self, uid, sub_link, sub_name):
-        now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        with self.db.get_connection() as (conn, cur):
-            cur.execute(
-                """INSERT INTO tunnel_configs (owner_id, type, link, name, added_at, quality_score)
-                   VALUES (%s, 'sub_source', %s, %s, %s, 0) ON CONFLICT DO NOTHING""",
-                (uid, sub_link, sub_name, now),
-            )
-            cur.execute("SELECT id FROM tunnel_configs WHERE owner_id=%s AND link=%s AND type='sub_source'", (uid, sub_link))
-            row = cur.fetchone()
-            conn.commit()
-            return row['id'] if row else None
+        from access_policy import valid_subscription_url
+        from user_errors import UserError
+        from psycopg2.errors import UniqueViolation
+        sub_link=valid_subscription_url(sub_link)
+        if not isinstance(sub_name,str) or not 1<=len(sub_name.strip())<=128 or any(ord(c)<32 for c in sub_name):
+            raise UserError('نام اشتراک باید بین ۱ تا ۱۲۸ نویسه و بدون نویسهٔ کنترلی باشد.')
+        sub_name=sub_name.strip()
+        now=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        try:
+            with self.db.get_connection() as (conn,cur):
+                lookup="""SELECT id FROM tunnel_configs
+                    WHERE owner_id=%s AND link=%s AND type='sub_source'
+                      AND COALESCE(parent_sub_id,0)=0"""
+                cur.execute(lookup,(uid,sub_link))
+                row=cur.fetchone()
+                if not row:
+                    cur.execute("""INSERT INTO tunnel_configs
+                        (owner_id,type,link,name,added_at,quality_score,last_status,last_ping)
+                        VALUES(%s,'sub_source',%s,%s,%s,0,'Pending',NULL)
+                        ON CONFLICT (owner_id,type,link,(COALESCE(parent_sub_id,0)))
+                        DO NOTHING RETURNING id""",(uid,sub_link,sub_name,now))
+                    row=cur.fetchone()
+                    if not row:
+                        # A concurrent same-workspace registration may have won.
+                        cur.execute(lookup,(uid,sub_link))
+                        row=cur.fetchone()
+                if not row:
+                    raise UserError('ثبت اشتراک هم‌زمان تکمیل نشد؛ لطفاً دوباره تلاش کنید.')
+                conn.commit()
+                return int(row['id'])
+        except UniqueViolation:
+            # A different legacy uniqueness constraint must not look like a
+            # successful registration or reveal whether another user has it.
+            raise UserError('ساختار ثبت اشتراک نیازمند بررسی مدیر است؛ اطلاعات قبلی محفوظ است.') from None
 
     # ==================================================================
     # 🔄 PROCESSING
@@ -463,7 +486,6 @@ class TunnelLogic:
 
     async def finalize_sub_adding(self, update: Update, context: ContextTypes.DEFAULT_TYPE, temp_sub_link):
         sub_name = update.message.text.strip()
-        uid = await run_sync(self.db.workspace_owner,update.effective_user.id)
         from access_policy import valid_subscription_url
         try:temp_sub_link=valid_subscription_url(temp_sub_link)
         except ValueError as exc:
@@ -476,12 +498,44 @@ class TunnelLogic:
 
         # Register the source first. Lack of an authorized Agent must never be
         # confused with lack of a subscription in subsequent screens.
-        sub_id = await run_sync(self._register_sub_source, uid, temp_sub_link, sub_name)
+        from user_errors import UserError
+        from psycopg2 import Error, OperationalError
+        from psycopg2.pool import PoolError
+        from psycopg2.errors import RaiseException
+        try:
+            uid=await run_sync(self.db.workspace_owner,update.effective_user.id)
+            sub_id=await run_sync(self._register_sub_source,uid,temp_sub_link,sub_name)
+        except UserError as exc:
+            await status_msg.edit_text(str(exc))
+            return ConversationHandler.END
+        except (OperationalError,PoolError):
+            logger.warning('Subscription registration database temporarily unavailable')
+            await status_msg.edit_text('⚠️ اتصال دیتابیس موقتاً در دسترس نیست؛ لطفاً دوباره تلاش کنید.')
+            return ConversationHandler.END
+        except RaiseException as exc:
+            code=getattr(exc.diag,'message_primary','')
+            if code=='SUBSCRIPTION_INACTIVE':
+                await status_msg.edit_text('⚠️ اشتراک حساب شما فعال نیست؛ اطلاعات قبلی محفوظ است.')
+            elif code and code.startswith('QUOTA_EXCEEDED:'):
+                await status_msg.edit_text('⚠️ ظرفیت پلن حساب شما تکمیل شده است؛ اطلاعات قبلی محفوظ است.')
+            else:
+                logger.warning('Subscription registration refused by database policy')
+                await status_msg.edit_text('❌ ثبت اشتراک توسط سیاست دیتابیس تأیید نشد.')
+            return ConversationHandler.END
+        except Error as exc:
+            # Log only the exception type/SQLSTATE, never the source URL.
+            logger.warning('Subscription registration failed: %s SQLSTATE=%s',type(exc).__name__,exc.pgcode)
+            await status_msg.edit_text('❌ ثبت اشتراک تکمیل نشد؛ مشکل دیتابیس نیازمند بررسی مدیر است.')
+            return ConversationHandler.END
         if not sub_id:
-            await status_msg.edit_text("❌ ثبت اشتراک در دیتابیس ناموفق بود.")
+            await status_msg.edit_text('⚠️ ثبت اشتراک تأیید نشد؛ لطفاً دوباره تلاش کنید.')
             return ConversationHandler.END
 
-        monitor = await run_sync(self._get_active_monitor,uid)
+        try:
+            monitor=await run_sync(self._get_active_monitor,uid)
+        except (OperationalError,PoolError):
+            logger.warning('Subscription saved; Agent lookup temporarily unavailable')
+            monitor=None
         if not monitor:
             await self._refresh_state(uid,sub_id,'waiting_agent')
             await status_msg.edit_text(

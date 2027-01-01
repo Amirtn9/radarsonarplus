@@ -171,9 +171,18 @@ class Database:
             yield conn, cur
         except Exception as e:
             if isinstance(e, psycopg2.Error):
-                logger.error("Database error type=%s sqlstate=%s",type(e).__name__,getattr(e,'pgcode',None))
+                code=getattr(e,'pgcode',None)
+                primary=getattr(getattr(e,'diag',None),'message_primary',None)
+                known={'SUBSCRIPTION_INACTIVE','WORKSPACE_FORBIDDEN','PLAN_INTERVAL_TOO_SHORT',
+                       *('QUOTA_EXCEEDED:'+kind for kind in ('servers','configs','websites','destinations','agents','team'))}
+                if code=='P0001' and primary in known:
+                    logger.warning("Database policy rejected type=%s sqlstate=%s policy=%s",type(e).__name__,code,primary)
+                else:
+                    logger.error("Database error type=%s sqlstate=%s",type(e).__name__,code)
             else:
-                logger.error("Database operation failed: %s", e)
+                # Arbitrary exception strings may include user input, URLs or
+                # credentials. Expected UI errors are returned by their caller.
+                logger.error("Database operation failed type=%s",type(e).__name__)
             if conn is not None:
                 try:
                     conn.rollback()
@@ -443,7 +452,11 @@ class Database:
             if user['subscription_date_invalid']:return False,'تاریخ اشتراک نامعتبر است؛ مدیر باید آن را اصلاح کند'
             if user['subscription_unlimited']:return True,'Unlimited'
             expires=user['subscription_expires_at']
-            return (bool(expires and expires>datetime.now(timezone.utc)),'اعتبار اشتراک')
+            if expires and expires>datetime.now(timezone.utc):
+                return True,'اعتبار اشتراک'
+            if self.legacy_workspace_premium(user_id):
+                return True,'اعتبار پریمیوم فضای مشترک'
+            return False,'اعتبار اشتراک'
         try:
             if not user['expiry_date']:
                 return True, "Unlimited"
@@ -503,6 +516,38 @@ class Database:
         with self.get_connection() as (conn, cur):
             cur.execute('SELECT * FROM users WHERE user_id = %s', (user_id,))
             return cur.fetchone()
+
+    def legacy_workspace_premium(self,user_id):
+        """Effective legacy Premium for a reciprocal workspace, not billing.
+
+        Commercial plans retain their independent quota/feature contract.
+        No plan assignment, payment, expiry or wallet record is copied.
+        Delegated pro_team roles alone do not share a personal subscription.
+        """
+        row=self.execute("""SELECT COALESCE(MAX(u.plan_type),0) AS plan_type
+            FROM sonar_workspaces self
+            JOIN sonar_workspaces m ON m.owner_id=self.owner_id
+            JOIN users u ON u.user_id=m.member_id
+            JOIN users me ON me.user_id=self.member_id
+            JOIN users root ON root.user_id=self.owner_id
+            WHERE self.member_id=%s AND me.is_banned=0 AND root.is_banned=0
+              AND u.is_banned=0 AND u.plan_type IN (1,2,3)
+              AND NOT u.subscription_date_invalid
+              AND (u.subscription_unlimited OR u.subscription_expires_at>NOW())
+              AND NOT EXISTS (
+                  SELECT 1 FROM sonar_workspaces w JOIN sonar_subscriptions s ON s.user_id=w.member_id
+                  WHERE w.owner_id=self.owner_id)""",(int(user_id),),fetch='one')
+        return int(row['plan_type'] or 0) if row else 0
+
+    def get_effective_user(self,user_id):
+        user=self.get_user(user_id)
+        if not user:return user
+        # This projection is for technical/UI entitlement checks only.
+        result=dict(user)
+        if not user['is_banned']:
+            shared=self.legacy_workspace_premium(user_id)
+            if shared:result['plan_type']=max(int(user['plan_type'] or 0),shared)
+        return result
 
     def add_or_update_user(self, user_id, full_name=None, invited_by=0, days=None):
         now_str = self.get_tehran_datetime().strftime('%Y-%m-%d %H:%M:%S')
@@ -647,10 +692,12 @@ class Database:
             return cur.fetchone()
 
     def get_server_for_user(self, sid, actor, admin_id=0):
-        actor = self.workspace_owner(actor)
         if int(actor)==int(admin_id) and int(admin_id)>0:
             return self.get_server_by_id(sid)
-        return self.execute('SELECT * FROM servers WHERE id=%s AND owner_id=%s', (int(sid),int(actor)),fetch='one')
+        # Compare the authenticated actor, not the routed tenant identity:
+        # a member of an admin-owned workspace must never become an admin.
+        owner = self.workspace_owner(actor)
+        return self.execute('SELECT * FROM servers WHERE id=%s AND owner_id=%s', (int(sid),int(owner)),fetch='one')
 
     def add_server(self, owner_id, group_id, data, super_admin_id=0):
         owner_id = self.workspace_owner(owner_id)

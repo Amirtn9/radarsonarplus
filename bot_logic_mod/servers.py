@@ -576,7 +576,7 @@ async def server_detail(update: Update, context: ContextTypes.DEFAULT_TYPE, cust
                 if not uptime:
                     uptime = "⚠️ نامعلوم (نیاز به آپدیت ایجنت)"
 
-                profile=await run_sync(db.get_user,update.effective_user.id)
+                profile=await run_sync(getattr(db,"get_effective_user",db.get_user),update.effective_user.id)
                 scope = context.user_data.get('last_server_list_scope', 'list_all')
                 return_to = scope if (scope == 'list_all' or str(scope).startswith('listsrv_')) else 'list_groups_for_servers'
                 reply_markup = keyboard.server_detail_kb(sid,srv['ip'],has_premium(profile,update.effective_user.id,SUPER_ADMIN_ID),back_callback=return_to)
@@ -643,7 +643,7 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_answer(update.callback_query, '⛔ سرور یافت نشد یا متعلق به شما نیست.',show_alert=True)
         return
     parts = data.split('_')
-    user = await run_sync(db.get_user,uid)
+    user = await run_sync(getattr(db,"get_effective_user",db.get_user),uid)
     is_premium = has_premium(user, uid, SUPER_ADMIN_ID)
 
     LOCKED_FEATURES = ['installscript']
@@ -1124,7 +1124,7 @@ async def ask_terminal_command(update: Update, context: ContextTypes.DEFAULT_TYP
 
     sid = query.data.split('_')[2]
     srv = await run_sync(db.get_server_for_user, sid, update.effective_user.id, SUPER_ADMIN_ID)
-    if not srv or not has_premium(await run_sync(db.get_user,update.effective_user.id),update.effective_user.id,SUPER_ADMIN_ID):
+    if not srv or not has_premium(await run_sync(getattr(db,"get_effective_user",db.get_user),update.effective_user.id),update.effective_user.id,SUPER_ADMIN_ID):
         await update.effective_message.reply_text('⛔ سرور یا مجوز ترمینال در دسترس نیست.')
         return ConversationHandler.END
     context.user_data['term_sid'] = sid
@@ -1154,7 +1154,7 @@ async def run_terminal_action(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text('⛔ سرور متعلق به حساب شما نیست.')
         return ConversationHandler.END
 
-    if not has_premium(await run_sync(db.get_user,update.effective_user.id),update.effective_user.id,SUPER_ADMIN_ID):
+    if not has_premium(await run_sync(getattr(db,"get_effective_user",db.get_user),update.effective_user.id),update.effective_user.id,SUPER_ADMIN_ID):
         await update.message.reply_text('⛔ ترمینال برای پلن فعلی فعال نیست.')
         return ConversationHandler.END
     wait_msg = await update.message.reply_text('⏳ اجرای دستور...')

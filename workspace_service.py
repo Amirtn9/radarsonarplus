@@ -110,12 +110,30 @@ class WorkspaceService:
             existing=cur.fetchone()
             if existing and int(existing['owner_id'])!=root:
                 raise WorkspaceError('فرستنده دیگر مدیر این فضا نیست.')
+            # Do not move an account out from under an already-authorized
+            # delegated user, pending remote install or active terminal.
+            for table,condition in (
+                ('pro_team','owner_id=%s'),
+                ('web_agent_install_jobs',"owner_id=%s AND state IN ('pending','running')"),
+                ('sonar_config_probes',"owner_id=%s AND state IN ('pending','running')"),
+                ('sonar_terminal_leases',"user_id=%s AND ended_at IS NULL AND heartbeat_at>NOW()-INTERVAL '90 seconds'")):
+                cur.execute('SELECT to_regclass(%s) AS relation',(f'public.{table}',))
+                if cur.fetchone()['relation']:
+                    cur.execute(f'SELECT 1 FROM {table} WHERE {condition} LIMIT 1',(actor,))
+                    if cur.fetchone():
+                        raise WorkspaceError('ابتدا دسترسی‌های تفویض‌شده یا عملیات فعال حساب را بررسی و خاتمه دهید؛ ادغام اطلاعات متوقف شد.')
             # Reject exact subscription collisions instead of silently dropping configs.
             cur.execute('''SELECT 1 FROM tunnel_configs a JOIN tunnel_configs b
                 ON a.type=b.type AND a.link=b.link AND COALESCE(a.parent_sub_id,0)=COALESCE(b.parent_sub_id,0)
                 WHERE a.owner_id=%s AND b.owner_id=%s LIMIT 1''',(root,actor))
             if cur.fetchone():
                 raise WorkspaceError('کانفیگ یکسان در هر دو حساب وجود دارد. پیش از ادغام، موارد تکراری را مدیریت کنید.')
+            # Establish the accepted membership inside this transaction BEFORE
+            # inserting shared settings. The resource access trigger otherwise
+            # rejects those inserts as cross-workspace writes (P0001).
+            # A later failure rolls back both membership and resource migration.
+            cur.execute('INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(%s,%s) ON CONFLICT(member_id) DO NOTHING',(root,root))
+            cur.execute('INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(%s,%s)',(actor,root))
             # Rename clashing names to preserve both physical servers and groups.
             for table in ('groups','servers'):
                 cur.execute(f'SELECT id,name FROM {table} WHERE owner_id=%s ORDER BY id FOR UPDATE',(actor,))
@@ -155,20 +173,59 @@ class WorkspaceService:
                     cur.execute(f'DELETE FROM {table} WHERE owner_id=%s',(actor,))
             cur.execute("SELECT to_regclass('public.pro_preferences') AS relation")
             if cur.fetchone()['relation']:
-                cur.execute('INSERT INTO pro_preferences (owner_id,quiet_start,quiet_end,daily_digest,multi_probe,last_digest_date,timezone) '
-                    'SELECT %s,quiet_start,quiet_end,daily_digest,multi_probe,last_digest_date,timezone '
+                cur.execute('INSERT INTO pro_preferences (owner_id,quiet_start,quiet_end,daily_digest,multi_probe,last_digest_date,timezone,notify_server_down,notify_server_recovery,server_failure_threshold) '
+                    'SELECT %s,quiet_start,quiet_end,daily_digest,multi_probe,last_digest_date,timezone,notify_server_down,notify_server_recovery,server_failure_threshold '
                     'FROM pro_preferences WHERE owner_id=%s ON CONFLICT(owner_id) DO NOTHING',(root,actor))
                 cur.execute('DELETE FROM pro_preferences WHERE owner_id=%s',(actor,))
             cur.execute("SELECT to_regclass('public.pro_incidents') AS relation")
             if cur.fetchone()['relation']:
                 cur.execute('UPDATE pro_incidents SET owner_id=%s WHERE owner_id=%s',(root,actor))
-            cur.execute('INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(%s,%s) ON CONFLICT(member_id) DO NOTHING',(root,root))
-            cur.execute('INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(%s,%s)',(actor,root))
+            # Resource-linked technical history must follow the actual resource,
+            # not remain visible under the old independent account after exit.
+            for table,key,parent in (
+                ('sonar_subscription_refresh','subscription_id','tunnel_configs'),
+                ('sonar_config_probes','config_id','tunnel_configs'),
+                ('server_ssh_checks','server_id','servers'),
+                ('web_agent_install_jobs','server_id','servers'),
+                ('sonar_service_regions','service_id','pro_services'),
+                ('pro_incident_events','incident_id','pro_incidents'),
+                ('rs_incident_notes','incident_id','pro_incidents'),
+                ('rs_incident_assignments','incident_id','pro_incidents')):
+                cur.execute('SELECT to_regclass(%s) AS relation',(f'public.{table}',))
+                if cur.fetchone()['relation']:
+                    cur.execute(f'''UPDATE {table} h SET owner_id=%s WHERE h.owner_id=%s
+                        AND EXISTS(SELECT 1 FROM {parent} p WHERE p.id=h.{key} AND p.owner_id=%s)''',(root,actor,root))
+            cur.execute("SELECT to_regclass('public.config_alert_settings') AS relation")
+            if cur.fetchone()['relation']:
+                # The established workspace policy wins on conflicts; mute IDs
+                # are retained for all merged configs.
+                cur.execute('''UPDATE config_alert_settings t SET muted_config_ids=ARRAY(
+                    SELECT DISTINCT x FROM unnest(t.muted_config_ids || s.muted_config_ids) AS x ORDER BY x)
+                    FROM config_alert_settings s WHERE t.owner_id=%s AND s.owner_id=%s''',(root,actor))
+                cur.execute('''UPDATE config_alert_settings SET owner_id=%s WHERE owner_id=%s
+                    AND NOT EXISTS(SELECT 1 FROM config_alert_settings WHERE owner_id=%s)''',(root,actor,root))
+                cur.execute('DELETE FROM config_alert_settings WHERE owner_id=%s',(actor,))
             cur.execute("UPDATE sonar_workspace_requests SET state='accepted',decided_at=NOW() WHERE id=%s",(request_id,))
             # Old outgoing requests from newly joined user cannot remain actionable.
             cur.execute("UPDATE sonar_workspace_requests SET state='expired' WHERE state='pending' AND (requester=%s OR target=%s)",(actor,actor))
             conn.commit()
             return root,True
+
+    def leave(self, actor):
+        """Detach a consenting member; never delete team resources or billing."""
+        actor=int(actor)
+        with self.db.get_connection() as (conn,cur):
+            cur.execute('SELECT pg_advisory_xact_lock(641400)')
+            cur.execute('SELECT owner_id FROM sonar_workspaces WHERE member_id=%s FOR UPDATE',(actor,))
+            row=cur.fetchone()
+            if not row:
+                raise WorkspaceError('شما عضو فضای کاری مشترک نیستید.')
+            owner=int(row['owner_id'])
+            if owner==actor:
+                raise WorkspaceError('مدیر فضای کاری باید پیش از خروج، انتقال مدیریت را تعیین کند.')
+            detach_member(cur,owner,actor)
+            conn.commit()
+        return owner
 
     def change_server_ip(self, actor, sid, address):
         ip=validate_ip(address)
@@ -181,6 +238,29 @@ class WorkspaceService:
             cur.execute('UPDATE servers SET ip=%s WHERE id=%s',(ip,int(sid)))
             conn.commit()
             return server['name'],server['ip'],ip
+
+
+def detach_member(cur,owner,actor):
+    """Remove an accepted membership inside the caller’s locked transaction."""
+    # An SSH/install operation already in flight cannot be recalled by
+    # deleting an application membership. Wait for it to finish first.
+    cur.execute("""SELECT 1 FROM sonar_terminal_leases l JOIN servers s ON s.id=l.server_id
+        WHERE l.user_id=%s AND s.owner_id=%s AND l.ended_at IS NULL
+        AND l.heartbeat_at>NOW()-INTERVAL '90 seconds' LIMIT 1""",(actor,owner))
+    if cur.fetchone():raise WorkspaceError('ابتدا ترمینال فعال تیم را ببندید.')
+    cur.execute("""SELECT 1 FROM web_agent_install_jobs WHERE requested_by=%s
+        AND owner_id=%s AND state IN ('pending','running') LIMIT 1""",(actor,owner))
+    if cur.fetchone():raise WorkspaceError('ابتدا منتظر پایان نصب Agent در تیم بمانید.')
+    cur.execute("""SELECT 1 FROM monitor_fleet_install_jobs j JOIN servers s ON s.id=j.server_id
+        WHERE j.requested_by=%s AND s.owner_id=%s AND j.state IN ('queued','running') LIMIT 1""",(actor,owner))
+    if cur.fetchone():raise WorkspaceError('ابتدا منتظر پایان نصب گروهی Agent در تیم بمانید.')
+    cur.execute('DELETE FROM pro_team WHERE owner_id=%s AND member_id=%s',(owner,actor))
+    cur.execute("UPDATE sonar_team_invites SET status='revoked' WHERE owner_id=%s AND member_id=%s AND status='pending'",(owner,actor))
+    cur.execute("""UPDATE sonar_workspace_requests SET state='expired',decided_at=NOW()
+        WHERE state='pending' AND (requester=%s OR target=%s)""",(actor,actor))
+    cur.execute("""DELETE FROM sonar_workspace_deliveries d USING sonar_workspace_events e
+        WHERE d.event_id=e.id AND e.owner_id=%s AND d.member_id=%s AND d.sent_at IS NULL""",(owner,actor))
+    cur.execute('DELETE FROM sonar_workspaces WHERE member_id=%s AND owner_id=%s',(actor,owner))
 
 # Authenticated Telegram actor is propagated to synchronous PostgreSQL queries.
 # This is used only to identify the author of shared resource modifications.
@@ -328,15 +408,17 @@ def claim_events(db, limit=50):
     with db.get_connection() as (conn,cur):
         # Claim retries atomically so overlapping job instances do not double-send.
         cur.execute('''WITH pending AS (
-          SELECT event_id,member_id FROM sonar_workspace_deliveries
-          WHERE sent_at IS NULL AND attempts<5
+          SELECT d.event_id,d.member_id FROM sonar_workspace_deliveries d
+          JOIN sonar_workspace_events e ON e.id=d.event_id
+          JOIN sonar_workspaces w ON w.owner_id=e.owner_id AND w.member_id=d.member_id
+          WHERE d.sent_at IS NULL AND d.attempts<5
             AND (last_attempt_at IS NULL OR last_attempt_at<NOW()-INTERVAL '90 seconds')
-          ORDER BY event_id LIMIT %s FOR UPDATE SKIP LOCKED)
+          ORDER BY d.event_id LIMIT %s FOR UPDATE OF d SKIP LOCKED)
           UPDATE sonar_workspace_deliveries d
           SET attempts=attempts+1,last_attempt_at=NOW()
           FROM pending p,sonar_workspace_events e
           WHERE d.event_id=p.event_id AND d.member_id=p.member_id AND e.id=d.event_id
-          RETURNING d.event_id,d.member_id,e.actor_id,e.resource,e.action,e.detail''',(limit,))
+          RETURNING d.event_id,d.member_id,e.owner_id,e.actor_id,e.resource,e.action,e.detail''',(limit,))
         items=cur.fetchall()
         conn.commit()
         return items
@@ -359,6 +441,10 @@ async def workspace_alert_job(context):
         return
     for item in rows:
         try:
+            if not await asyncio.to_thread(db.execute,
+                'SELECT 1 FROM sonar_workspaces WHERE owner_id=%s AND member_id=%s',
+                (item['owner_id'],item['member_id']),fetch='one'):
+                continue
             await context.bot.send_message(int(item['member_id']),
                 f'🔔 فعالیت در فضای کاری مشترک\n\n'
                 f'👤 انجام‌دهنده: {item["actor_id"]}\n'

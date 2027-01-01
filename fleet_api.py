@@ -112,9 +112,8 @@ def make_router(store,actor,guarded,admin_id):
     async def candidates(uid:int=Depends(actor)):
         ensure_admin(uid)
         def read():
-            rows=store.db.execute("""SELECT id,name,ip,ws_port,location_type,last_agent_status,port
-                 FROM servers WHERE is_active=1 AND owner_id=%s AND location_type IN ('ir','ext')
-                 ORDER BY CASE WHEN location_type='ir' THEN 0 ELSE 1 END,id LIMIT 500""",(int(admin_id),),fetch='all')
+            from monitor_fleet import install_candidates
+            rows=install_candidates(store.db,uid)
             return [dict(row) for row in rows]
         return await guarded(read)
 

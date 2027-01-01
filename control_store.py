@@ -100,6 +100,7 @@ class Control:
         if owner!=uid or uid==member:raise PermissionError('فقط مالک می‌تواند نقش اعضا را تغییر دهد')
         if role not in ROLES+('remove',):raise UserError('نقش معتبر نیست')
         with self.db.get_connection() as (conn,cur):
+            cur.execute('SELECT pg_advisory_xact_lock(641400)')
             cur.execute('SELECT role FROM pro_team WHERE owner_id=%s AND member_id=%s FOR UPDATE',(owner,member));before=cur.fetchone()
             legacy=False
             if not before:
@@ -108,9 +109,13 @@ class Control:
                 if not legacy:raise UserError('ابتدا دعوت پذیرفته‌شده لازم است')
                 before={'role':'manager'}
             if role=='remove':
-                cur.execute('DELETE FROM pro_team WHERE owner_id=%s AND member_id=%s',(owner,member))
-                cur.execute('DELETE FROM sonar_workspaces WHERE owner_id=%s AND member_id=%s AND member_id<>owner_id',(owner,member))
-                cur.execute("UPDATE sonar_team_invites SET status='revoked' WHERE owner_id=%s AND member_id=%s AND status='pending'",(owner,member))
+                cur.execute('SELECT 1 FROM sonar_workspaces WHERE owner_id=%s AND member_id=%s AND member_id<>owner_id FOR UPDATE',(owner,member))
+                if cur.fetchone():
+                    from workspace_service import detach_member
+                    detach_member(cur,owner,member)
+                else:
+                    cur.execute('DELETE FROM pro_team WHERE owner_id=%s AND member_id=%s',(owner,member))
+                    cur.execute("UPDATE sonar_team_invites SET status='revoked' WHERE owner_id=%s AND member_id=%s AND status='pending'",(owner,member))
             elif legacy:cur.execute('INSERT INTO pro_team(owner_id,member_id,role) VALUES(%s,%s,%s)',(owner,member,role))
             else:cur.execute('UPDATE pro_team SET role=%s WHERE owner_id=%s AND member_id=%s',(role,owner,member))
             _audit(cur,uid,member,'team.role',dict(before),{'role':role},'مدیریت دسترسی تیم');conn.commit()

@@ -94,6 +94,7 @@ def test_all_relays_failed_must_not_register_server(monkeypatch):
 
 def test_web_jobs_tenant_scope_and_pending_guard():
     from web_agent_jobs import queue,list_for_server
+    from contextlib import contextmanager
     class DB:
         def check_access(self,uid):return True,'active fixture'
         def workspace_owner(self,uid):return uid
@@ -101,6 +102,16 @@ def test_web_jobs_tenant_scope_and_pending_guard():
         def execute(self,query,params=None,fetch=None):
             if 'INSERT INTO web_agent_install_jobs' in query:return {'id':5}
             if 'SELECT id,server_id,port,state' in query:return [{'id':5,'server_id':2,'state':'pending'}]
+        @contextmanager
+        def get_connection(self):
+            class Cursor:
+                row=None
+                def execute(self,query,params=None):
+                    self.row={'id':2} if 'SELECT id FROM servers' in query else {'id':5} if 'INSERT INTO web_agent_install_jobs' in query else None
+                def fetchone(self):return self.row
+            class Connection:
+                def commit(self):pass
+            yield Connection(),Cursor()
     db=DB()
     assert queue(db,54,2,8080,999)==5
     with pytest.raises(PermissionError):queue(db,55,2,8080,999)
