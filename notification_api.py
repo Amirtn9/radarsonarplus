@@ -112,9 +112,10 @@ def claim_sample(db,sid):
         if not cur.fetchone():conn.commit();return False
         cur.execute('''INSERT INTO sonar_server_sample_leases(server_id,expires_at)
           VALUES(%s,NOW()+INTERVAL '90 seconds') ON CONFLICT(server_id) DO UPDATE SET expires_at=EXCLUDED.expires_at
-          WHERE sonar_server_sample_leases.expires_at<NOW() RETURNING server_id''',(sid,))
-        if not cur.fetchone():conn.commit();return False
+          WHERE sonar_server_sample_leases.expires_at<NOW() RETURNING expires_at''',(sid,))
+        lease=cur.fetchone()
+        if not lease:conn.commit();return False
         cur.execute('''UPDATE servers SET next_observation_at=NOW()+(GREATEST(sonar_min_interval(servers.owner_id),COALESCE((SELECT CASE WHEN value ~ '^[0-9]+$'
             THEN GREATEST(60,LEAST(3600,value::integer)) ELSE 120 END FROM settings WHERE owner_id=servers.owner_id
             AND key='observation_interval_seconds'),120))*INTERVAL '1 second') WHERE id=%s''',(sid,))
-        conn.commit();return True
+        conn.commit();return lease['expires_at']

@@ -80,8 +80,10 @@ async def check_single_server_resources(context, srv):
         allowed,_=await run_sync(db.check_access,owner,SUPER_ADMIN_ID)
         if not allowed:return
         from notification_api import claim_sample
-        if not await run_sync(claim_sample,db,sid):return
         async with _RESOURCE_LIMIT:
+            lease=await run_sync(claim_sample,db,sid)
+            if not lease:return
+            srv=dict(srv,_sample_lease=lease)
             stats=await StatsManager.check_full_stats(srv['ip'],srv['port'],srv['username'],sec.decrypt(srv.get('password') or ''),ws_port=srv.get('ws_port'))
         if not await run_sync(db.persist_server_observation,srv,stats):
             return

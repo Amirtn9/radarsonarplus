@@ -1685,3 +1685,27 @@ def test_owner_install_grant_is_scoped_revocable_and_audited(isolated_database):
         assert not install_candidates(db,901)
         assert len(db.execute("SELECT id FROM pro_audit WHERE event LIKE 'agent.install_grant.%'",fetch='all'))==4
     finally:ACTOR_ID.reset(token)
+
+
+def test_completed_observation_releases_only_its_own_lease(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from notification_api import claim_sample
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    server=db.execute("INSERT INTO servers(owner_id,name,ip,port) VALUES(901,'A','192.0.2.1',22) RETURNING *",fetch='one')
+    sid=server['id']
+    old=dict(server,_sample_lease=claim_sample(db,sid))
+    assert db.persist_server_observation(old,{'status':'Online'})
+    assert not claim_sample(db,sid)
+    db.execute("UPDATE servers SET next_observation_at=NOW()-INTERVAL '1 second' WHERE id=%s",(sid,))
+    new=dict(server,_sample_lease=claim_sample(db,sid))
+    assert new['_sample_lease'] and new['_sample_lease']!=old['_sample_lease']
+    assert not db.persist_server_observation(old,{'status':'Offline'})
+    assert db.get_server_by_id(sid)['last_status']=='Online'
+    assert db.persist_server_observation(new,{'status':'Online'})
+    assert not db.persist_server_observation(new,{'status':'Offline'})
+    db.execute("UPDATE servers SET next_observation_at=NOW()-INTERVAL '1 second' WHERE id=%s",(sid,))
+    changed=dict(server,_sample_lease=claim_sample(db,sid))
+    db.execute("UPDATE servers SET ip='192.0.2.2' WHERE id=%s",(sid,))
+    assert not db.persist_server_observation(changed,{'status':'Offline'})

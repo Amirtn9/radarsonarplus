@@ -111,7 +111,6 @@ async def observation_worker(db,stop):
             servers=await asyncio.to_thread(db.execute,'''SELECT id,owner_id,ip,port,username,password,ws_port FROM servers
                 WHERE is_active=1 AND next_observation_at<=NOW()
                   AND sonar_monitor_allowed(owner_id,'servers',id)
-                  AND (last_checked_at IS NULL OR last_checked_at<NOW()-INTERVAL '90 seconds')
                 ORDER BY (id>%s) DESC,id LIMIT 3''',(position['last_id'],),'all')
             if servers:await asyncio.to_thread(db.execute,"UPDATE pro_job_cursors SET last_id=%s WHERE name='web_observations'",(servers[-1]['id'],))
             for server in servers:
@@ -119,7 +118,9 @@ async def observation_worker(db,stop):
                 allowed,_=await asyncio.to_thread(db.check_access,server['owner_id'])
                 if not allowed:continue
                 from notification_api import claim_sample
-                if not await asyncio.to_thread(claim_sample,db,server['id']):continue
+                lease=await asyncio.to_thread(claim_sample,db,server['id'])
+                if not lease:continue
+                server=dict(server,_sample_lease=lease)
                 try:
                     result=await asyncio.wait_for(StatsManager.check_full_stats(server['ip'],server['port'],server['username'],sec.decrypt(server['password'] or ''),ws_port=server['ws_port']),timeout=45)
                 except Exception:

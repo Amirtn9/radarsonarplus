@@ -920,6 +920,22 @@ class Database:
             agent_status = 'Unknown'
         agent_log = 'OK' if agent_ok else str(stats.get('agent_error') or stats.get('error') or 'Agent status unavailable')[:1000]
         with self.get_connection() as (conn,cur):
+            # Match claim_sample's lock order. A delayed worker must never
+            # consume a newer lease or overwrite a replacement endpoint.
+            if '_sample_lease' in server:
+                cur.execute("""SELECT id FROM servers WHERE id=%s AND owner_id=%s AND is_active=1
+                    AND ip IS NOT DISTINCT FROM %s AND port IS NOT DISTINCT FROM %s
+                    AND ws_port IS NOT DISTINCT FROM %s FOR UPDATE""",
+                    (sid,owner,server.get('ip'),server.get('port'),server.get('ws_port')))
+                if not cur.fetchone():
+                    conn.commit()
+                    return False
+                cur.execute("""DELETE FROM sonar_server_sample_leases
+                    WHERE server_id=%s AND expires_at=%s AND expires_at>clock_timestamp()
+                    RETURNING server_id""",(sid,server['_sample_lease']))
+                if not cur.fetchone():
+                    conn.commit()
+                    return False
             cur.execute("""UPDATE servers SET last_status=%s,last_error=%s,last_cpu=%s,last_ram=%s,
                 last_disk=%s,last_agent_status=%s,last_checked_at=NOW(),agent_last_log=%s,
                 agent_last_seen=CASE WHEN %s THEN to_char(NOW() AT TIME ZONE 'Asia/Tehran','YYYY-MM-DD HH24:MI:SS') ELSE agent_last_seen END
