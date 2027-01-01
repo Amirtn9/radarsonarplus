@@ -572,6 +572,7 @@ async def _heartbeat_signal(row,slots=None):
     import errno
     row.pop('ssh_reachable',None)
     row.pop('resources',None)
+    row.pop('timing',None)
     address=ipaddress.ip_address(row['ip'])
     if not address.is_global or address.is_multicast or address.is_reserved:
         return None
@@ -584,6 +585,7 @@ async def _heartbeat_signal(row,slots=None):
     if not isinstance(result,dict):
         return None
     if result.get('status')=='Online' and not result.get('error'):
+        row['timing']=result.get('_local_timing',{})
         row['resources']={k:result[k] for k in ('cpu','ram','disk')
                           if type(result.get(k)) in (int,float) and 0<=result[k]<=100}
         return True
@@ -608,7 +610,8 @@ def _store_heartbeat(database,row,signal):
     store=ProStore(database)
     sid,owner=row['id'],row['owner_id']
     with database.get_connection() as (conn,cur):
-        cur.execute("""SELECT s.name,s.resource_thresholds,
+        cur.execute("""SELECT s.name,s.resource_thresholds,s.path_quality,
+                s.quick_agent_ref=s.agent_id AND s.quick_agent_at>NOW()-INTERVAL '90 seconds' AS recent_quality,
                 (s.maintenance_until IS NULL OR s.maintenance_until<=NOW()) AS resources_enabled,
                 (s.maintenance_until IS NULL OR s.maintenance_until<=NOW())
                 AND COALESCE((SELECT value FROM settings WHERE owner_id=s.owner_id
@@ -647,6 +650,7 @@ def _store_heartbeat(database,row,signal):
         if not updated:
             conn.commit()
             return
+        store.record_path_quality(cur,owner,sid,server,signal,row.get('timing',{}))
         if signal is True or (signal is None and updated['quick_agent_failures']==3):
             store.record_agent_path(cur,owner,sid,server['name'],signal is True,server['notify'])
         if signal is True and row.get('resources') and server['resources_enabled']:

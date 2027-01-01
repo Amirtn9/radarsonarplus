@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 30
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 31
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds','heartbeat_state','path_quality']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -2025,3 +2025,54 @@ def test_quick_agent_path_and_resource_events(isolated_database):
     assert db.persist_server_observation(srv,dict(status='Online',transport='wss',agent_status='Online'))
     assert events()[-2:]==['agent_down','agent_recovery']
     assert not db.execute("SELECT id FROM pro_incidents WHERE status<>'resolved'",fetch='one')
+
+
+def test_local_websocket_rtt_separate_from_agent_work(monkeypatch):
+    import asyncio,websockets,ws_client
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    async def agent(ws):
+        await ws.recv()
+        await asyncio.sleep(.12)
+        await ws.send('{"status":"Online","_local_timing":{"rtt_ms":99999}}')
+    async def run():
+        pool=ws_client.WebSocketPool()
+        async with websockets.serve(agent,'127.0.0.1',0) as listener:
+            port=listener.sockets[0].getsockname()[1]
+            async with websockets.connect(f'ws://127.0.0.1:{port}') as ws:
+                conn=SimpleNamespace(ws=ws,lock=asyncio.Lock())
+                monkeypatch.setattr(pool,'_acquire',AsyncMock(return_value=conn))
+                monkeypatch.setattr(pool,'_release',lambda conn:None)
+                result=await pool.request('127.0.0.1',port,'fixture',{'action':'get_stats'},measure_path=True)
+                timing=result['_local_timing']
+                assert timing['response_ms']>=100
+                assert 0<=timing['rtt_ms']<timing['response_ms']
+    asyncio.run(run())
+
+
+def test_path_quality_hysteresis_and_missing_data(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from pro_store import ProStore
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    sid=db.execute("INSERT INTO servers(owner_id,name,ip,last_status) VALUES(901,'Edge','192.0.2.1','Online') RETURNING id",fetch='one')['id']
+    def sample(rtt,response=200):
+        with db.get_connection() as (conn,cur):
+            cur.execute("SELECT name,path_quality,true AS recent_quality,true AS resources_enabled FROM servers WHERE id=%s FOR UPDATE",(sid,))
+            ProStore.record_path_quality(cur,901,sid,cur.fetchone(),True,dict(rtt_ms=rtt,response_ms=response))
+            conn.commit()
+    def events():
+        return [r['event_type'] for r in db.execute('SELECT event_type FROM pro_notification_outbox ORDER BY id',fetch='all')]
+    for v in [900,900,None,900,900]:
+        sample(v)
+    assert not events()
+    for v in [900,900,280,100,None,100]:
+        sample(v)
+    assert events()==['quality_high']
+    sample(80)
+    for _ in range(3):
+        sample(50,1700)
+    assert events()==['quality_high','quality_recovery','quality_high']
+    assert db.execute("SELECT kind FROM pro_incidents WHERE status='open'",fetch='one')['kind']=='quality_response'
+    assert db.get_server_by_id(sid)['last_status']=='Online'

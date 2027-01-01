@@ -138,6 +138,7 @@ class WebSocketPool:
         timeout: float = 20.0,
         retries: int = 1,
         tls_certificate: str = "",
+        measure_path: bool = False,
     ) -> Dict[str, Any]:
         """Send one request and return parsed JSON response.
 
@@ -161,7 +162,15 @@ class WebSocketPool:
                     # recv() was bounded, so a stalled TLS/WebSocket send could
                     # hang a worker and make the bot appear frozen indefinitely.
                     loop = asyncio.get_running_loop()
-                    deadline = loop.time() + max(0.01, float(timeout))
+                    pong = None
+                    if measure_path and hasattr(conn.ws, 'ping'):
+                        try:
+                            pong = await asyncio.wait_for(conn.ws.ping(), timeout=0.25)
+                        except Exception:
+                            # Optional telemetry must not invalidate an Agent response.
+                            pass
+                    started = loop.time()
+                    deadline = started + max(0.01, float(timeout))
                     await asyncio.wait_for(
                         conn.ws.send(json.dumps(payload)),
                         timeout=max(0.001, deadline - loop.time())
@@ -171,7 +180,16 @@ class WebSocketPool:
                         raise asyncio.TimeoutError
                     raw = await asyncio.wait_for(conn.ws.recv(), timeout=remaining)
                     try:
+                        elapsed = (loop.time()-started)*1000
                         result = json.loads(raw)
+                        if measure_path and isinstance(result,dict):
+                            # Always replace any untrusted metrics supplied by the peer.
+                            timing={'response_ms':elapsed}
+                            if isinstance(pong,asyncio.Future) and pong.done() and not pong.cancelled() and pong.exception() is None:
+                                seconds=pong.result()
+                                if type(seconds) in (int,float) and 0<=seconds<=60:
+                                    timing['rtt_ms']=seconds*1000
+                            result['_local_timing']=timing
                         return result if isinstance(result, dict) else {"error": "invalid_response_type"}
                     except Exception:
                         return {"error": "invalid_json", "raw": raw}

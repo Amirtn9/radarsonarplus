@@ -153,6 +153,18 @@ def policy_router(store,actor,guarded):
     api=APIRouter(prefix='/api/control')
     mapping={'interval_seconds':'observation_interval_seconds','cpu_threshold':'cpu_threshold','ram_threshold':'ram_threshold',
              'disk_threshold':'disk_threshold','cooldown_seconds':'resource_cooldown_seconds'}
+    @api.get('/servers/{sid}/quality')
+    async def server_quality(sid:int,uid:int=Depends(actor)):
+        def read():
+            owner=store.workspace(uid)
+            row=store.db.execute('''SELECT quick_agent_at AS measured_at,
+                path_quality->'rtt_ms' AS rtt_ms,path_quality->'response_ms' AS response_ms
+                FROM servers WHERE id=%s AND owner_id=%s AND is_active=1
+                AND quick_agent_ref=agent_id AND quick_agent_at>NOW()-INTERVAL '90 seconds' ''',
+                (sid,owner),fetch='one')
+            return dict(row or {})
+        return await guarded(read)
+
     @api.get('/servers/{sid}/thresholds')
     async def server_thresholds(sid:int,uid:int=Depends(actor)):
         def read():

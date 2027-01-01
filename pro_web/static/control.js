@@ -49,6 +49,13 @@
   p.append(el('p','در حالت تعمیرات، داده و تغییر وضعیت ثبت می‌شوند و هشدار منابع و قطعی ارسال نمی‌شود.'));
   p.append(button('چرخش توکن VPS و بازنصب امن Agent',async()=>{if(!await window.SonarUI.confirm('Agent با SSH تأییدشده بازنصب و دوباره راه‌اندازی می‌شود. توکن فقط پس از آزمون موفق WSS ثبت می‌شود. ادامه؟'))return;await jsonPost('/api/operations/server/'+sid+'/agent/rotate-token',{confirmed:true});toast('در صف بازنصب امن قرار گرفت؛ نتیجه را در سابقه نصب بررسی کنید.');}));
   for(const [minutes,title] of [[30,'توقف هشدار برای ۳۰ دقیقه'],[0,'پایان تعمیرات']])p.append(button(title,async()=>{const reason=await window.SonarUI.ask('دلیل تغییر حالت تعمیرات:');if(!reason)return;await jsonPost('/api/control/servers/'+sid+'/maintenance',{minutes,reason});toast('حالت تعمیرات ذخیره شد');}));
+  const quality=el('p','در حال دریافت کیفیت ارتباط…');
+  p.append(quality);
+  request('/api/control/servers/'+sid+'/quality').then(data=>{
+   const ms=value=>Number.isFinite(value)?value+' ms':'نامشخص';
+   quality.textContent='رفت‌وبرگشت WebSocket: '+ms(data.rtt_ms)+' | پاسخ Agent: '+ms(data.response_ms);
+   if(data.measured_at)quality.textContent+=' | زمان نمونه: '+new Date(data.measured_at).toLocaleTimeString('fa-IR');
+  }).catch(()=>{quality.textContent='کیفیت ارتباط در دسترس نیست.';});
   const controls=el('details');
   controls.append(el('summary','آستانه‌های مصرف منابع این سرور'));
   p.append(controls);

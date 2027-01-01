@@ -85,6 +85,12 @@ def install_schema(db=None):
         conn.commit()
 
 
+def install_path_quality(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("ALTER TABLE servers ADD COLUMN IF NOT EXISTS path_quality JSONB")
+        conn.commit()
+
+
 def install_heartbeat_state(db):
     with db.get_connection() as (conn,cur):
         cur.execute("""ALTER TABLE servers
@@ -296,6 +302,62 @@ class ProStore:
             conn.commit()
         self.publish_server_transition(event,owner,sid,name,generation)
         return event,count
+
+    @staticmethod
+    def record_path_quality(cur,owner,sid,server,signal,metrics):
+        """Keep transport RTT distinct from Agent command turnaround."""
+        import math
+        from logging_config import redact
+        def reading(key):
+            value=metrics.get(key) if signal is True else None
+            if type(value) in (float,int) and 0<=value<=60000 and math.isfinite(value):
+                return round(value,2)
+            return None
+        rtt=reading('rtt_ms')
+        response=reading('response_ms')
+        old=server['path_quality'] or {}
+        state={'rtt_ms':rtt,'response_ms':response}
+        for key,value,warn,critical,label in (
+                ('rtt',rtt,300,800,'رفت‌وبرگشت WebSocket'),
+                ('response',response,1000,1600,'زمان پاسخ Agent')):
+            previous=old.get(key,0) if server['recent_quality'] else 0
+            if value is None:
+                state[key]=0
+                continue
+            if value>=warn:
+                streak=min(3,max(0,previous)+1)
+            elif value<warn*0.8:
+                streak=max(-2,min(0,previous)-1)
+            else:
+                streak=0
+            state[key]=streak
+            if streak not in (3,-2) or not server['resources_enabled']:
+                continue
+            kind='quality_'+key
+            if streak==3:
+                severity='critical' if value>=critical else 'warning'
+                cur.execute("""INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title,severity)
+                    VALUES(%s,'server',%s,%s,%s,%s)
+                    ON CONFLICT(owner_id,resource_type,resource_id,kind) WHERE status<>'resolved'
+                    DO NOTHING RETURNING id""",(owner,sid,kind,'افزایش '+label,severity))
+                phase='high'
+                header=('🚨' if severity=='critical' else '⚠️')+' افزایش '+label
+            else:
+                cur.execute("""UPDATE pro_incidents SET status='resolved',resolved_at=NOW(),updated_at=NOW()
+                    WHERE owner_id=%s AND resource_type='server' AND resource_id=%s AND kind=%s
+                    AND status<>'resolved' RETURNING id""",(owner,sid,kind))
+                phase='recovery'
+                header='✅ بهبود '+label
+            event=cur.fetchone()
+            if event:
+                ident=event['id']
+                name=' '.join(redact(str(server['name'])).split())[:120]
+                message=f'{header}\nسرور: {name} (#{sid})\nآخرین اندازه‌گیری: {value:g} میلی‌ثانیه\nشناسه اختلال: {ident}'
+                cur.execute("""INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+                    VALUES(%s,%s,%s,%s) ON CONFLICT(event_key) DO NOTHING""",
+                    (owner,f'quality:{sid}-{key}:{ident}:{phase}','quality_'+phase,message))
+        from psycopg2.extras import Json
+        cur.execute("UPDATE servers SET path_quality=%s WHERE id=%s AND owner_id=%s",(Json(state),sid,owner))
 
     @staticmethod
     def record_agent_path(cur,owner,sid,name,healthy,notify):

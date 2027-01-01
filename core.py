@@ -319,6 +319,7 @@ class ServerMonitor:
                 # Only safe read-only commands may be replayed after a timeout.
                 retries=2 if payload.get('action') in ('get_stats','ping','get_info','health') else 0,
                 tls_certificate=tls_cert,
+                **({"measure_path":True} if lookup_slots is not None else {}),
             )
             if lookup_slots is None:
                 return await request
