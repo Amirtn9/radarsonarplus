@@ -290,7 +290,7 @@ class ServerMonitor:
     # 🚀 WEBSOCKET COMMAND RUNNER (New Architecture)
     # ---------------------------------------------------------
     @staticmethod
-    async def ws_send_command(ip, ws_port, token, payload, timeout=10):
+    async def ws_send_command(ip, ws_port, token, payload, timeout=10, *, lookup_slots=None):
         """Send a command to the monitor agent using a persistent WebSocket."""
         if websockets is None:
             return {"error": "websockets lib missing"}
@@ -299,14 +299,18 @@ class ServerMonitor:
             from database import Database
             from runtime import run_sync
             try:
-                dedicated_token, tls_cert = await run_sync(Database().get_agent_transport, str(ip), int(ws_port))
+                if lookup_slots is None:
+                    dedicated_token, tls_cert = await run_sync(Database().get_agent_transport, str(ip), int(ws_port))
+                else:
+                    async with lookup_slots:
+                        dedicated_token, tls_cert = await run_sync(Database().get_agent_transport, str(ip), int(ws_port))
             except (psycopg2.OperationalError, PoolError):
                 # Failure in the local control plane is not an Agent outage.
                 logger.warning("Agent transport credentials temporarily unavailable")
                 return {"error": "Agent transport lookup unavailable", "error_code": "AGENT_TRANSPORT_LOOKUP_UNAVAILABLE"}
             if not dedicated_token or not tls_cert:
                 return {"error": "Agent is not TLS-enrolled; reinstall/repair the agent"}
-            return await GLOBAL_WS_POOL.request(
+            request = GLOBAL_WS_POOL.request(
                 ip=str(ip),
                 port=int(ws_port),
                 token=dedicated_token,
@@ -316,6 +320,12 @@ class ServerMonitor:
                 retries=2 if payload.get('action') in ('get_stats','ping','get_info','health') else 0,
                 tls_certificate=tls_cert,
             )
+            if lookup_slots is None:
+                return await request
+            try:
+                return await asyncio.wait_for(request, timeout=4)
+            except asyncio.TimeoutError:
+                return {"error":"timeout"}
         except Exception as e:
             return {"error": str(e)}
 

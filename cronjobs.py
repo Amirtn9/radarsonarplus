@@ -586,7 +586,7 @@ def _heartbeat_candidates(database):
         return rows
 
 
-async def _heartbeat_signal(row):
+async def _heartbeat_signal(row,slots=None):
     """Only concurrent loss of both registered paths can count toward outage."""
     import ipaddress
     import errno
@@ -595,9 +595,10 @@ async def _heartbeat_signal(row):
         return None
     try:
         result=await asyncio.wait_for(ServerMonitor.ws_send_command(
-            str(address),row['ws_port'],None,{'action':'get_stats'},timeout=2),4)
+            str(address),row['ws_port'],None,{'action':'get_stats'},timeout=2,lookup_slots=slots),7)
     except asyncio.TimeoutError:
-        result={'error':'timeout'}
+        # The overall deadline includes queueing for local credentials.
+        return None
     if not isinstance(result,dict):
         return None
     if result.get('status')=='Online' and not result.get('error'):
@@ -668,7 +669,7 @@ async def quick_heartbeat_job(context, database=None):
             if row['id'] in _RESOURCE_RUNNING:return
             allowed,_=await database_call(database.check_access,row['owner_id'],SUPER_ADMIN_ID)
             if not allowed:return
-            signal=await _heartbeat_signal(row)
+            signal=await _heartbeat_signal(row,slots)
             if signal is not None:
                 await database_call(_store_heartbeat,database,row,signal)
         except Exception as exc:

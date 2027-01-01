@@ -17,10 +17,7 @@ log=logging.getLogger(__name__)
 _running=False
 
 
-def claim_notifications(db, limit=30):
-    """Short lease lets interrupted workers be retried after restart."""
-    with db.get_connection() as (conn,cur):
-        cur.execute("""SELECT id,owner_id,event_type,event_key,message,attempts FROM pro_notification_outbox o
+_DUE_NOTIFICATIONS = """FROM pro_notification_outbox o
            WHERE sent_at IS NULL AND skipped_at IS NULL AND dead_at IS NULL
              AND next_attempt_at<=NOW() AND (claimed_until IS NULL OR claimed_until<NOW())
              AND (o.event_key NOT LIKE 'server:%%' OR NOT EXISTS (
@@ -29,6 +26,13 @@ def claim_notifications(db, limit=30):
                    AND older.sent_at IS NULL AND older.skipped_at IS NULL AND older.dead_at IS NULL
                    AND older.event_key LIKE 'server:%%'
                    AND split_part(older.event_key,':',2)=split_part(o.event_key,':',2)))
+"""
+
+
+def claim_notifications(db, limit=30):
+    """Short lease lets interrupted workers be retried after restart."""
+    with db.get_connection() as (conn,cur):
+        cur.execute("""SELECT id,owner_id,event_type,event_key,message,attempts """ + _DUE_NOTIFICATIONS + """
            ORDER BY CASE WHEN event_type IN ('server_down','recovery','config_down','config_recovery','service_failure','service_recovery')
                           AND created_at>NOW()-INTERVAL '2 minutes' THEN 0 ELSE 1 END,id
            FOR UPDATE SKIP LOCKED LIMIT %s""",(max(1,min(50,int(limit))),))
@@ -159,17 +163,27 @@ async def web_heartbeat_worker(db,stop):
         except asyncio.TimeoutError:pass
 
 
-async def web_worker(db,stop,get_token):
+async def web_worker(db,stop):
+    while not stop.is_set():
+        try:
+            await service_check_job(None,db)
+        except Exception:
+            log.warning('Web monitoring unavailable')
+        try:await asyncio.wait_for(stop.wait(),timeout=15)
+        except asyncio.TimeoutError:pass
+
+
+async def web_notification_worker(db,stop,get_token):
     from types import SimpleNamespace
     from bot_emoji import themed_bot
     while not stop.is_set():
         try:
-            await service_check_job(None,db)
             token=get_token()
-            pending=await asyncio.to_thread(db.execute,"SELECT 1 FROM pro_notification_outbox WHERE sent_at IS NULL AND skipped_at IS NULL AND dead_at IS NULL AND next_attempt_at<=NOW() LIMIT 1",None,'one')
-            if token and pending:
+            pending=token and await asyncio.to_thread(
+                db.execute,"SELECT 1 "+_DUE_NOTIFICATIONS+" LIMIT 1",(), 'one')
+            if pending:
                 async with await themed_bot(token,db) as bot:await flush_notifications(SimpleNamespace(bot=bot),ProStore(db))
         except asyncio.CancelledError:raise
-        except Exception:log.warning('Web service monitoring or delivery unavailable')
-        try:await asyncio.wait_for(stop.wait(),timeout=15)
+        except Exception:log.warning('Web notification delivery unavailable')
+        try:await asyncio.wait_for(stop.wait(),timeout=3)
         except asyncio.TimeoutError:pass

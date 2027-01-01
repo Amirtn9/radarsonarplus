@@ -391,14 +391,23 @@ async def bootstrap_additive_schemas():
         scheduled_backup_worker, rollout_worker
     )
     app.state.enterprise_stop=asyncio.Event()
-    from service_jobs import web_worker as service_monitor_worker, web_heartbeat_worker
+    from service_jobs import web_worker as service_monitor_worker, web_heartbeat_worker, web_notification_worker
     from billing_delivery import worker as billing_message_worker
     from config_probe_jobs import worker as config_probe_worker
     from web_reporting import observation_worker
     from log_purge import worker as log_purge_worker
+    # Reserve connections for readiness and initial worker claims at startup.
+    async def staggered(delay,worker,db,stop,*args):
+        try:
+            await asyncio.wait_for(stop.wait(),timeout=delay)
+        except asyncio.TimeoutError:
+            if not stop.is_set():
+                await worker(db,stop,*args)
+
     app.state.enterprise_tasks=[
-        asyncio.create_task(web_heartbeat_worker(store.db,app.state.enterprise_stop)),
-        asyncio.create_task(service_monitor_worker(store.db,app.state.enterprise_stop,get_bot_token)),
+        asyncio.create_task(staggered(4,web_heartbeat_worker,store.db,app.state.enterprise_stop)),
+        asyncio.create_task(service_monitor_worker(store.db,app.state.enterprise_stop)),
+        asyncio.create_task(staggered(2,web_notification_worker,store.db,app.state.enterprise_stop,get_bot_token)),
         asyncio.create_task(billing_message_worker(store.db,app.state.enterprise_stop,get_bot_token)),
         asyncio.create_task(config_probe_worker(store.db,app.state.enterprise_stop)),
         asyncio.create_task(log_purge_worker(store.db,SUPER_ADMIN_ID,app.state.enterprise_stop)),

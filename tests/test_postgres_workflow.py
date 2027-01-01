@@ -1753,7 +1753,7 @@ def test_quick_heartbeat_transitions_and_enrollment_fence(isolated_database,monk
     db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Unenrolled','192.0.2.2')")
     ProStore(db).set_preference(901,901,'server_failure_threshold',2)
     monkeypatch.setattr(cronjobs,'db',db)
-    async def sample(row):
+    async def sample(row,slots):
         assert row['id']==sid
         return sample.signal
     monkeypatch.setattr(cronjobs,'_heartbeat_signal',sample)
@@ -1817,7 +1817,7 @@ def test_web_heartbeat_rotation_and_full_probe_exclusion(isolated_database,monke
         SELECT 900+row_number() OVER(ORDER BY id),'Edge',ip,22,8080,id FROM agent_nodes""")
     seen=set()
     stop=asyncio.Event()
-    async def sample(row):
+    async def sample(row,slots):
         seen.add(row['id'])
         stop.set()
         return None
@@ -1838,3 +1838,73 @@ def test_web_heartbeat_rotation_and_full_probe_exclusion(isolated_database,monke
     cronjobs._store_heartbeat(db,row,False)
     assert not db.execute("SELECT 1 FROM pro_server_monitor_state WHERE server_id=%s",(row['id'],),fetch='one')
     assert row['id'] not in {r['id'] for _ in range(3) for r in advance()}
+
+
+def test_web_delivery_during_blocked_probe_and_retry(isolated_database,monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    import bot_emoji, service_jobs
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'Fixture')")
+    db.execute("""INSERT INTO pro_notification_outbox(owner_id,event_key,event_type,message)
+        VALUES(901,'server:1:1','server_down','down'),(901,'server:1:2','recovery','up')""")
+    attempts=[]
+    async def scenario():
+        stop=asyncio.Event()
+        started=asyncio.Event()
+        async def blocked(context,db):
+            started.set()
+            await stop.wait()
+        @asynccontextmanager
+        async def client():
+            yield object()
+        async def themed(token,db):
+            return client()
+        async def send(context,owner,message,*args,**kwargs):
+            attempts.append(message.splitlines()[0])
+            stop.set()
+            return len(attempts)>1
+        monkeypatch.setattr(service_jobs,'service_check_job',blocked)
+        monkeypatch.setattr(service_jobs,'send_notification',send)
+        monkeypatch.setattr(bot_emoji,'themed_bot',themed)
+        task=asyncio.create_task(service_jobs.web_worker(db,stop))
+        await started.wait()
+        try:
+            await asyncio.wait_for(service_jobs.web_notification_worker(db,stop,lambda:'fixture'),4)
+        finally:
+            stop.set()
+            await task
+    asyncio.run(scenario())
+    assert attempts==['down']
+    assert not db.execute('SELECT 1 '+service_jobs._DUE_NOTIFICATIONS,(),fetch='one')
+    db.execute("UPDATE pro_notification_outbox SET next_attempt_at=NOW() WHERE attempts=1")
+    asyncio.run(scenario())
+    asyncio.run(scenario())
+    assert attempts==['down','down','up']
+    assert db.execute("SELECT COUNT(*) n FROM pro_notification_outbox WHERE sent_at IS NOT NULL",fetch='one')['n']==2
+
+
+def test_heartbeat_transport_pool_pressure(isolated_database,monkeypatch):
+    import asyncio,core,cronjobs,ipaddress
+    from unittest.mock import AsyncMock
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) SELECT i,'Fixture' FROM generate_series(901,916) i")
+    db.execute("""INSERT INTO agent_nodes(ip,ssh_port,ws_port,agent_token,agent_cert_pem)
+        SELECT '192.0.2.'||i,22,8080,'fixture','fixture' FROM generate_series(1,16) i""")
+    db.execute("""INSERT INTO servers(owner_id,name,ip,port,ws_port,agent_id)
+        SELECT 900+row_number() OVER(ORDER BY id),'Edge',ip,22,8080,id FROM agent_nodes""")
+    monkeypatch.setattr(core.sec,'decrypt',lambda value:'fixture')
+    # Keep the fixture address unchanged for transport lookup.
+    class Address(str):
+        is_global=True
+        is_multicast=is_reserved=False
+    monkeypatch.setattr(ipaddress,'ip_address',Address)
+    request=AsyncMock(return_value={'status':'Online'})
+    monkeypatch.setattr(core.GLOBAL_WS_POOL,'request',request)
+    asyncio.run(cronjobs.quick_heartbeat_job(None,db))
+    assert request.await_count==16
+    assert db.execute('SELECT count(*) n FROM pro_server_monitor_state',fetch='one')['n']==16

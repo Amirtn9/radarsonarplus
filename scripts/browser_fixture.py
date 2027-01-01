@@ -86,7 +86,9 @@ def main(port):
         import enterprise_runtime,web_reporting,web_agent_jobs,log_purge,billing_delivery,service_jobs,config_probe_jobs
         async def idle_billing(db,stop,get_token):await stop.wait()
         billing_delivery.worker=idle_billing
-        service_jobs.web_worker=idle_billing
+        service_jobs.web_worker=idle
+        service_jobs.web_heartbeat_worker=idle
+        service_jobs.web_notification_worker=idle_billing
         async def synthetic_observations(db,stop):
             import asyncio
             while not stop.is_set():
