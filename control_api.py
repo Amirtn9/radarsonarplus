@@ -12,6 +12,9 @@ class Decide(BaseModel):
     accept:bool
 class LeaveWorkspace(BaseModel):
     confirmed:bool=False
+class TransferWorkspace(BaseModel):
+    confirmed:Literal[True]
+    successor:int=Field(gt=0,le=9223372036854775807,strict=True)
 class Role(BaseModel):
     role:Literal['manager','technical','monitor','server','viewer','auditor','remove']
 class Maintenance(BaseModel):
@@ -52,8 +55,22 @@ def router(store,actor,guarded):
         def read():
             service=WorkspaceService(store.db)
             owner=service.owner(uid)
-            return {'owner':owner,'can_leave':owner!=uid,'members':len(service.members(uid))}
+            members=service.members(uid)
+            result={'owner':owner,'can_leave':owner!=uid,'members':len(members)}
+            if owner==uid and len(members)>1:
+                result['successors']=[m for m in members if m!=uid]
+            return result
         return await guarded(read)
+    @api.post('/workspaces/transfer')
+    async def transfer_workspace(body:TransferWorkspace,uid:int=Depends(actor)):
+        from workspace_service import WorkspaceService,WorkspaceError
+        def transfer():
+            try:
+                WorkspaceService(store.db).transfer_and_leave(uid,body.successor)
+            except WorkspaceError as exc:
+                raise HTTPException(409,str(exc)) from None
+            return {'ok':True,'workspace':uid}
+        return await guarded(transfer)
     @api.post('/workspaces/leave')
     async def leave_workspace(body:LeaveWorkspace,uid:int=Depends(actor)):
         if not body.confirmed:raise HTTPException(400,'تأیید خروج از فضای مشترک لازم است')
@@ -115,7 +132,7 @@ def require_elevated(db,session):
 def destructive_request(request):
     path=request.url.path
     return (request.method=='DELETE' and (path=='/api/admin/logs' or path.startswith('/api/services/')) or
-            request.method=='POST' and (path in ('/api/web/logout-all','/api/admin/logs/purge','/api/admin/ip-provider-keys') or path.startswith('/api/operations/') and (path.endswith('/delete') or path.endswith('/rotate-token'))))
+            request.method=='POST' and (path in ('/api/control/workspaces/transfer','/api/web/logout-all','/api/admin/logs/purge','/api/admin/ip-provider-keys') or path.startswith('/api/operations/') and (path.endswith('/delete') or path.endswith('/rotate-token'))))
 
 class MonitorPolicy(BaseModel):
     interval_seconds:int=Field(default=120,ge=60,le=3600)

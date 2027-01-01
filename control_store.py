@@ -78,6 +78,7 @@ class Control:
         if role not in ROLES:raise UserError('نقش معتبر نیست')
         if int(member)==owner or not self.db.get_user(member):raise UserError('کاربر باید قبلاً ربات را شروع کرده باشد')
         with self.db.get_connection() as (conn,cur):
+            cur.execute('SELECT pg_advisory_xact_lock(641400)')
             cur.execute("UPDATE sonar_team_invites SET status='revoked' WHERE owner_id=%s AND member_id=%s AND status='pending' AND expires_at<=NOW()",(owner,member))
             cur.execute("SELECT 1 FROM sonar_team_invites WHERE owner_id=%s AND member_id=%s AND status='pending'",(owner,member))
             if cur.fetchone():raise UserError('دعوت فعال قبلی وجود دارد')
@@ -87,6 +88,7 @@ class Control:
         return self.db.execute("SELECT * FROM sonar_team_invites WHERE (member_id=%s OR owner_id=%s) AND status='pending' AND expires_at>NOW() ORDER BY id DESC",(uid,uid),fetch='all')
     def decide(self,uid,ident,accept):
         with self.db.get_connection() as (conn,cur):
+            cur.execute('SELECT pg_advisory_xact_lock(641400)')
             cur.execute('SELECT * FROM sonar_team_invites WHERE id=%s FOR UPDATE',(ident,));row=cur.fetchone()
             if not row or row['member_id']!=uid:raise PermissionError('دعوت متعلق به شما نیست')
             cur.execute("SELECT 1 WHERE %s>NOW()",(row['expires_at'],))

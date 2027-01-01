@@ -250,6 +250,75 @@ class WorkspaceService:
             conn.commit()
         return owner
 
+    def transfer_and_leave(self, actor, successor):
+        """Re-key one reciprocal workspace, retaining personal billing identities."""
+        from billing import _lock
+        actor,successor=int(actor),int(successor)
+        if actor==successor or ACTOR_ID.get() not in (0,actor) or API_TOKEN_WORKSPACE.get():
+            raise WorkspaceError('انتقال فقط توسط مدیر فعلی به عضو دیگر امکان‌پذیر است.')
+        with self.db.get_connection() as (conn,cur):
+            cur.execute("SET LOCAL lock_timeout='3s'")
+            cur.execute('SELECT pg_advisory_xact_lock(641400)')
+            for uid in sorted((actor,successor)):
+                _lock(cur,uid)
+            cur.execute("""SELECT w.member_id FROM sonar_workspaces w JOIN users u ON u.user_id=w.member_id
+                WHERE w.owner_id=%s AND w.member_id IN (%s,%s) AND u.is_banned=0 FOR UPDATE OF w,u""",
+                (actor,actor,successor))
+            if len(cur.fetchall())!=2:
+                raise WorkspaceError('مدیر یا جانشین دیگر عضو معتبر این تیم نیست.')
+            cur.execute('SELECT id FROM servers WHERE owner_id=%s ORDER BY id FOR UPDATE',(actor,))
+            cur.execute("""SELECT sonar_retention_days(%s)<sonar_retention_days(%s) AS shorter""",(successor,actor))
+            if cur.fetchone()['shorter']:
+                raise WorkspaceError('مدت نگهداری تاریخچه جانشین کوتاه‌تر است. ابتدا سیاست نگهداری را بررسی کنید.')
+            for source,condition in (
+                ('web_agent_install_jobs',"state IN ('pending','running')"),
+                ('sonar_config_probes',"state IN ('pending','running')"),
+                ('sonar_probe_slots','expires_at>NOW()'),
+                ('sonar_subscription_refresh',"status IN ('fetching','testing')"),
+                ('pro_notification_outbox','claimed_until>NOW()'),
+                ('sonar_notification_deliveries','lease_until>NOW()'),
+                ('rs_operations',"status NOT IN ('succeeded','failed','cancelled')"),
+                ('rs_agent_rollouts',"state NOT IN ('completed','failed','cancelled','rollback_failed')"),
+                ('servers JOIN sonar_terminal_leases l ON l.server_id=servers.id',
+                 "l.ended_at IS NULL AND l.heartbeat_at>NOW()-INTERVAL '90 seconds'"),
+                ('servers JOIN monitor_fleet_install_jobs j ON j.server_id=servers.id',"j.state IN ('queued','running')"),
+                ('servers JOIN monitor_fleet_nodes f ON f.server_id=servers.id','f.enabled OR f.relay_ready'),
+            ):
+                cur.execute(f'SELECT 1 FROM {source} WHERE owner_id=%s AND ({condition}) LIMIT 1',(actor,))
+                if cur.fetchone():
+                    raise WorkspaceError('عملیات فعال یا Agent اشتراکی وجود دارد. انتقال انجام نشد.')
+            for table in ('rs_backup_schedules','rs_webhooks','rs_automation_rules'):
+                cur.execute(f'SELECT 1 FROM {table} WHERE owner_id IN (%s,%s) LIMIT 1',(actor,successor))
+                if cur.fetchone():
+                    raise WorkspaceError('پیش از انتقال، اتصال‌های خارجی، پشتیبان‌گیری و خودکارسازی را بررسی کنید.')
+            cur.execute('SELECT 1 FROM channels WHERE owner_id=%s AND chat_id=%s AND enabled',(actor,str(actor)))
+            if cur.fetchone():
+                raise WorkspaceError('ابتدا مقصد اعلان شخصی خود را غیرفعال کنید.')
+            tables=('groups','servers','tunnel_configs','settings','channels','pro_services',
+                    'pro_metrics','pro_service_history','pro_audit','pro_rules','pro_server_monitor_state',
+                    'pro_notification_outbox','pro_favorites','pro_tags','pro_preferences','pro_incidents',
+                    'config_alert_settings','sonar_subscription_refresh','sonar_config_probes','server_ssh_checks',
+                    'web_agent_install_jobs','sonar_service_regions','pro_incident_events','rs_incident_notes',
+                    'rs_incident_assignments','sonar_hosting_agents','rs_health_policies','rs_operations',
+                    'rs_agent_rollouts','sonar_workspace_events','sonar_notification_deliveries','pro_team',
+                    'sonar_daily_usage','sonar_consumption_events','sonar_probe_slots','rs_api_tokens')
+            for table in tables:
+                cur.execute(f'SELECT 1 FROM {table} WHERE owner_id=%s LIMIT 1',(successor,))
+                if cur.fetchone():
+                    raise WorkspaceError('جانشین داده مستقل دارد. برای جلوگیری از ادغام ناخواسته، انتقال متوقف شد.')
+            cur.execute("UPDATE sonar_team_invites SET status='revoked' WHERE owner_id IN (%s,%s) AND status='pending'",(actor,successor))
+            cur.execute('DELETE FROM pro_team WHERE owner_id=%s AND member_id=%s',(actor,successor))
+            cur.execute("UPDATE sonar_workspace_requests SET state='expired',decided_at=NOW() WHERE state='pending' AND (requester=%s OR target=%s)",(successor,successor))
+            # Both sponsors still belong to the same team during quota checks.
+            cur.execute('UPDATE sonar_workspaces SET owner_id=%s WHERE owner_id=%s',(successor,actor))
+            for table in tables:
+                cur.execute(f'UPDATE {table} SET owner_id=%s WHERE owner_id=%s',(successor,actor))
+            detach_member(cur,successor,actor)
+            cur.execute("""INSERT INTO pro_audit(owner_id,actor_id,event,target)
+                VALUES(%s,%s,'workspace.transfer',%s)""",(successor,actor,str(successor)))
+            conn.commit()
+        return successor
+
     def change_server_ip(self, actor, sid, address):
         ip=validate_ip(address)
         owner=self.owner(actor)
@@ -277,6 +346,7 @@ def detach_member(cur,owner,actor):
     cur.execute("""SELECT 1 FROM monitor_fleet_install_jobs j JOIN servers s ON s.id=j.server_id
         WHERE j.requested_by=%s AND s.owner_id=%s AND j.state IN ('queued','running') LIMIT 1""",(actor,owner))
     if cur.fetchone():raise WorkspaceError('ابتدا منتظر پایان نصب گروهی Agent در تیم بمانید.')
+    cur.execute('UPDATE rs_api_tokens SET revoked_at=NOW() WHERE owner_id=%s AND actor_id=%s AND revoked_at IS NULL',(owner,actor))
     cur.execute('DELETE FROM pro_team WHERE owner_id=%s AND member_id=%s',(owner,actor))
     cur.execute("UPDATE sonar_team_invites SET status='revoked' WHERE owner_id=%s AND member_id=%s AND status='pending'",(owner,actor))
     cur.execute("""UPDATE sonar_workspace_requests SET state='expired',decided_at=NOW()

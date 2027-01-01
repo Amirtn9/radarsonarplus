@@ -51,6 +51,9 @@ async def team_home(update,context):
          f'👥 اعضا: {len(members)}\n' + '\n'.join(f'• <code>{m}</code>' for m in members[:20]) +
          '\n\n💳 اعتبار، کیف پول و پرداخت‌های هر حساب خصوصی باقی می‌ماند.')
     buttons=[[B('🤝 درخواست هم‌گروهی',callback_data='ui_team_invite')]] if actor==leader else []
+    context.user_data.pop('team_successor',None)
+    if actor==leader and len(members)>1:
+        buttons.append([B('انتقال مدیریت و خروج',callback_data='ui_team_pick_0')])
     if actor!=leader:
         buttons.append([B('🚪 خروج از تیم',callback_data='ui_team_leave')])
     buttons += [[B('⬅️ حساب و تیم',callback_data='v6_account')],[B('🏠 صفحه اصلی',callback_data='main_menu')]]
@@ -127,6 +130,45 @@ async def decide(update,context):
         await show(update,'درخواست رد شد. هیچ داده‌ای منتقل نشد.',back('ui_team_home'))
         try: await context.bot.send_message(owner,f'❌ کاربر {update.effective_user.id} درخواست هم‌گروهی را رد کرد.')
         except Exception: pass
+
+
+async def transfer_team(update,context):
+    uid=update.effective_user.id
+    _,_,action,number=update.callback_query.data.split('_')
+    value=int(number)
+    svc=service()
+    chosen=context.user_data.pop('team_successor',None)
+    try:
+        if await run_sync(svc.owner,uid)!=uid:
+            raise WorkspaceError('فقط مدیر فعلی امکان انتقال دارد.')
+        peers=[m for m in await run_sync(svc.members,uid) if m!=uid]
+        if action=='pick':
+            rows=[[B(str(m),callback_data=f'ui_team_choose_{m}')] for m in peers[value:value+15]]
+            if value+15<len(peers):
+                rows.append([B('صفحه بعد',callback_data=f'ui_team_pick_{value+15}')])
+            rows.append([B('انصراف',callback_data='ui_team_home')])
+            await show(update,'جانشین خود را انتخاب کنید.',M(rows))
+            return
+        if value not in peers:
+            raise WorkspaceError('عضو انتخاب‌شده معتبر نیست.')
+        if action=='choose':
+            context.user_data['team_successor']=value
+            await show(update,f'مدیریت به عضو <code>{value}</code> منتقل شود؟ شما از تیم خارج می‌شوید. منابع در تیم می‌مانند، توکن‌های API شما برای این تیم باطل می‌شوند و ظرفیت تیم ممکن است کاهش یابد.',
+                M([[B('تأیید انتقال و خروج',callback_data=f'ui_team_transfer_{value}')],
+                   [B('انصراف',callback_data='ui_team_home')]]))
+            return
+        if action!='transfer' or chosen!=value:
+            raise WorkspaceError('جانشین را دوباره انتخاب کنید.')
+        await run_sync(svc.transfer_and_leave,uid,value)
+    except WorkspaceError as exc:
+        await show(update,html.escape(str(exc)),back('ui_team_home'))
+        return
+    except Exception:
+        await show(update,'انتقال تأیید نشد. وضعیت تیم را بررسی کنید.',back('ui_team_home'))
+        return
+    context.user_data.pop('pro_workspace',None)
+    context.user_data.pop('fleet_checked',None)
+    await show(update,'مدیریت منتقل شد و شما از تیم خارج شدید.',back('ui_team_home'))
 
 
 async def leave_team(update,context):
@@ -281,6 +323,7 @@ async def cancel_ip(update,context):
 def register(app):
     app.add_handler(CQ(team_home,pattern='^ui_team_home$'),group=0)
     app.add_handler(CQ(decide,pattern=r'^ui_team_(yes|no|confirm)_[0-9]+$'),group=0)
+    app.add_handler(CQ(transfer_team,pattern=r'^ui_team_(pick|choose|transfer)_[0-9]+$'),group=0)
     app.add_handler(CQ(leave_team,pattern=r'^ui_team_leave(?:_confirm)?$'),group=0)
     app.add_handler(CQ(server_tools,pattern=r'^ui_server_tools_[0-9]+$'),group=0)
     app.add_handler(CQ(server_settings,pattern=r'^ui_server_settings_[0-9]+$'),group=0)

@@ -1595,3 +1595,62 @@ def test_workspace_uses_one_highest_active_commercial_plan_without_mixing_limits
     assert billing.workspace_subscription(901)['snapshot']['name']=='Small'
     assert not db.check_access(901)[0]
     assert len(db.get_all_user_servers(901))==6  # downgrade never deletes resources
+
+
+def test_workspace_successor_atomic_transfer(isolated_database):
+    from schema_migrations import run_startup_migrations
+    from workspace_service import WorkspaceService,WorkspaceError,ACTOR_ID
+    db,_=isolated_database
+    run_startup_migrations(db)
+    service=WorkspaceService(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'A'),(902,'B'),(903,'C'),(904,'D')")
+    for member in (902,903):
+        service.decide(member,service.request(901,member),True)
+    db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'test','192.0.2.1')")
+    db.execute("INSERT INTO settings(owner_id,key,value) VALUES(901,'demo','preserved')")
+    with pytest.raises(WorkspaceError):service.transfer_and_leave(902,903)
+    with pytest.raises(WorkspaceError):service.transfer_and_leave(901,904)
+    db.execute("INSERT INTO rs_api_tokens(owner_id,actor_id,label,token_hash,scopes) VALUES(901,901,'fixture',repeat('a',64),ARRAY['servers:read'])")
+    db.execute("INSERT INTO sonar_team_invites(owner_id,member_id,role) VALUES(901,904,'viewer')")
+    db.execute("INSERT INTO pro_team(owner_id,member_id,role) VALUES(901,904,'viewer')")
+    actor=ACTOR_ID.set(901)
+    try:
+        db.execute("""CREATE FUNCTION reject_transfer() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'rollback fixture'; END $$""")
+        db.execute("CREATE TRIGGER reject_transfer BEFORE UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION reject_transfer()")
+        with pytest.raises(Exception,match='rollback fixture'):service.transfer_and_leave(901,902)
+        assert service.owner(903)==901 and len(db.get_all_user_servers(901))==1
+        db.execute('DROP TRIGGER reject_transfer ON settings')
+        assert db.execute('SELECT revoked_at FROM rs_api_tokens',fetch='one')['revoked_at'] is None
+        assert service.transfer_and_leave(901,902)==902
+        assert db.execute('SELECT revoked_at FROM rs_api_tokens WHERE owner_id=902',fetch='one')['revoked_at']
+        assert db.execute('SELECT status FROM sonar_team_invites',fetch='one')['status']=='revoked'
+        assert db.execute('SELECT role FROM pro_team WHERE owner_id=902 AND member_id=904',fetch='one')['role']=='viewer'
+        assert service.members(902)==[902,903] and service.owner(901)==901
+        assert not db.get_all_user_servers(901) and len(db.get_all_user_servers(903))==1
+        assert db.get_setting(902,'demo')=='preserved'
+        assert db.execute("SELECT actor_id FROM pro_audit WHERE event='workspace.transfer' AND owner_id=902",fetch='one')['actor_id']==901
+        with pytest.raises(Exception,match='WORKSPACE_FORBIDDEN'):db.execute("UPDATE servers SET name='denied' WHERE owner_id=902")
+    finally:ACTOR_ID.reset(actor)
+
+
+def test_workspace_transfer_api_confirmation(isolated_database):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from control_api import router
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'A'),(902,'B')")
+    db.execute("INSERT INTO sonar_workspaces(member_id,owner_id) VALUES(901,901),(902,901)")
+    from pro_portal import guarded
+    app=FastAPI()
+    app.include_router(router(ProStore(db),lambda:901,guarded))
+    with TestClient(app) as client:
+        assert client.get('/api/control/workspaces/membership').json()['successors']==[902]
+        path='/api/control/workspaces/transfer'
+        assert client.post(path,json={'successor':902,'confirmed':False}).status_code==422
+        assert client.post(path,json={'successor':903,'confirmed':True}).status_code==409
+        assert client.post(path,json={'successor':902,'confirmed':True}).status_code==200
+        assert db.workspace_owner(902)==902

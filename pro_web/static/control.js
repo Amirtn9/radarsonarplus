@@ -10,7 +10,18 @@
   const root=document.getElementById('team');if(!root)return;document.getElementById('team-form')?.setAttribute('hidden','');
   const p=panel(root,'control-team','دعوت و دسترسی تفویض‌شده');p.append(el('p','دعوت تفویض دسترسی فقط با تأیید گیرنده فعال می‌شود. این نوع دعوت منابع شخصی را ادغام نمی‌کند.'));
   const membership=await request('/api/control/workspaces/membership');
-  if(membership.can_leave){
+  if(membership.successors?.length){
+   const shared=panel(root,'control-shared-workspace','انتقال مدیریت و خروج');
+   const successor=select(shared,'جانشین از میان اعضای تیم',[['','انتخاب کنید'],...membership.successors.map(id=>[String(id),String(id)])]);
+   shared.append(button('انتقال مدیریت و خروج',async()=>{
+    const id=Number(successor.value);
+    if(!id)throw Error('ابتدا جانشین را انتخاب کنید.');
+    if(!await window.SonarUI.confirm(`مدیریت به عضو ${id} منتقل شود؟ شما از تیم خارج می‌شوید، منابع در تیم می‌مانند و توکن‌های API شما برای این تیم باطل می‌شوند. ظرفیت تیم ممکن است کاهش یابد.`))return;
+    await jsonPost('/api/control/workspaces/transfer',{confirmed:true,successor:id});
+    try{sessionStorage.removeItem('sonar-workspace');}catch{}
+    window.location.reload();
+   }));
+  }else if(membership.can_leave){
    const shared=panel(root,'control-shared-workspace','فضای کاری ادغام‌شده');
    shared.append(el('p','منابع فنی مشترک پس از خروج در تیم باقی می‌مانند. حساب مالی و اشتراک شخصی شما حفظ می‌شود.'));
    shared.append(button('خروج از فضای مشترک',async()=>{
