@@ -85,6 +85,12 @@ def install_schema(db=None):
         conn.commit()
 
 
+def install_resource_thresholds(db):
+    with db.get_connection() as (conn,cur):
+        cur.execute("ALTER TABLE servers ADD COLUMN IF NOT EXISTS resource_thresholds JSONB")
+        conn.commit()
+
+
 def install_server_alert_preferences(db):
     with db.get_connection() as (conn, cur):
         cur.execute("""ALTER TABLE pro_preferences
@@ -282,13 +288,16 @@ class ProStore:
         return event,count
 
     @staticmethod
-    def record_resource_alerts(cur,owner,sid,name,stats):
+    def record_resource_alerts(cur,owner,sid,name,stats,overrides=None):
         """Caller holds the server row lock. Missing readings never imply recovery."""
         import math
         from logging_config import redact
         cur.execute("""SELECT key,value FROM settings WHERE owner_id=%s AND key IN
             ('cpu_threshold','ram_threshold','disk_threshold','resource_cooldown_seconds')""",(owner,))
         policy={r['key']:r['value'] for r in cur.fetchall()}
+        for key in ('cpu_threshold','ram_threshold','disk_threshold'):
+            if isinstance(overrides,dict) and type(overrides.get(key)) is int and 1<=overrides[key]<=100:
+                policy[key]=overrides[key]
         def setting(key,default,low,high):
             try:
                 return max(low,min(high,int(policy.get(key,default))))

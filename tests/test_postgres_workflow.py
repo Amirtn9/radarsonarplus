@@ -124,7 +124,7 @@ def test_parallel_startup_and_upgrade_preserve_existing_rows(isolated_database):
     from schema_migrations import run_startup_migrations
     assert run_startup_migrations(db) == []
     assert db.execute('SELECT full_name FROM users WHERE user_id=901', fetch='one')['full_name'] == 'preserve me'
-    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 28
+    assert db.execute('SELECT COUNT(*) AS n FROM sonar_schema_migrations', fetch='one')['n'] == 29
 
 
 def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isolated_database,monkeypatch,tmp_path):
@@ -163,7 +163,7 @@ def test_upgrade_from_695_schema_and_failed_migration_preserve_credentials(isola
         with pytest.raises(psycopg2.errors.DivisionByZero):schema_migrations.run_startup_migrations(db)
     assert db.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_name='pro_application_logs' AND column_name='event_id'",fetch='one')['n']==0
     assert db.execute('SELECT COUNT(*) n FROM sonar_schema_migrations WHERE version=14',fetch='one')['n']==0
-    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants']
+    assert schema_migrations.run_startup_migrations(db)==['log_reliability','web_login_security','billing','independent_quotas','account_controls','product_workflows','web_session_columns','operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds']
     assert db.execute('SELECT full_name FROM users WHERE user_id=901',fetch='one')['full_name']=='upgrade owner'
     saved=db.execute('SELECT password FROM servers WHERE id=%s',(server,),fetch='one')['password']
     assert saved==credential and security.decrypt(saved)=='synthetic-preserved-password'
@@ -381,7 +381,7 @@ def test_server_alert_preferences_upgrade_existing_installation(isolated_databas
     sid = db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'Existing host','127.0.0.1') RETURNING id",
                      fetch='one')['id']
 
-    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants']
+    assert schema_migrations.run_startup_migrations(db) == ['server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds']
     store = ProStore(db)
     preferences = store.preferences(901)
     assert preferences['daily_digest'] and preferences['notify_server_down']
@@ -1043,7 +1043,7 @@ def test_operational_history_upgrade_and_recorded_incident_lifecycle(isolated_da
     sid=db.execute("INSERT INTO servers(owner_id,name,ip) VALUES(901,'History server','192.0.2.8') RETURNING id",fetch='one')['id']
     legacy=db.execute("INSERT INTO pro_incidents(owner_id,resource_type,resource_id,kind,title) VALUES(901,'server',%s,'legacy','Legacy') RETURNING id",(sid,),fetch='one')['id']
     monkeypatch.setattr(schema_migrations,'_registry',registry)
-    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants']
+    assert schema_migrations.run_startup_migrations(db)==['operational_history','config_catalog','server_alert_preferences','config_observation_reliability','financial_event_dates','scoped_config_identity','workspace_plan_entitlement','agent_install_grants','server_resource_thresholds']
     assert schema_migrations.run_startup_migrations(db)==[]
     store=ProStore(db)
     assert incident_detail(store,901,None,legacy)['events']==[]
@@ -1944,3 +1944,41 @@ def test_resource_history_and_order_across_samples(isolated_database):
         mark_notification(db,item['id'],'sent')
     sample(ram=88,disk=91)
     assert len(claim_notifications(db))==2
+
+
+def test_server_thresholds_isolated_and_inherited(isolated_database):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from control_api import policy_router
+    from pro_store import ProStore
+    from schema_migrations import run_startup_migrations
+    db,_=isolated_database
+    run_startup_migrations(db)
+    db.execute("INSERT INTO users(user_id,full_name) VALUES(901,'A'),(902,'B')")
+    servers=db.execute("""INSERT INTO servers(owner_id,name,ip) VALUES
+        (901,'A','192.0.2.1'),(901,'B','192.0.2.2'),(902,'C','192.0.2.3') RETURNING *""",fetch='all')
+    db.execute("INSERT INTO settings(owner_id,key,value) VALUES(901,'ram_threshold','87')")
+    app=FastAPI()
+    async def guarded(fn):
+        return fn()
+    app.include_router(policy_router(ProStore(db),lambda:901,guarded))
+    url=lambda server:f"/api/control/servers/{server['id']}/thresholds"
+    with TestClient(app) as client:
+        for bad in (0,101,False,1.5):
+            assert client.put(url(servers[0]),json={'cpu_threshold':bad}).status_code==422
+        assert client.get(url(servers[2])).status_code==404
+        assert client.put(url(servers[2]),json={'disk_threshold':9}).status_code==404
+        values={'cpu_threshold':60,'disk_threshold':95}
+        assert client.put(url(servers[0]),json=values).json()==values
+        assert client.get(url(servers[0])).json()==values
+        assert client.get(url(servers[1])).json()=={}
+        stats=dict(status='Online',cpu=70,ram=84,disk=92)
+        for server in servers[:2]:
+            assert db.persist_server_observation(server,stats)
+        rows=db.execute('SELECT resource_id,kind FROM pro_incidents',fetch='all')
+        assert {(r['resource_id'],r['kind']) for r in rows}=={
+            (servers[0]['id'],'resource_cpu'),(servers[1]['id'],'resource_disk')}
+        assert client.put(url(servers[0]),json={}).json()=={}
+        assert db.persist_server_observation(servers[0],stats)
+        assert db.execute("SELECT status FROM pro_incidents WHERE kind='resource_cpu'",fetch='one')['status']=='resolved'
+        assert db.execute("SELECT count(*) n FROM pro_audit WHERE event='server.thresholds'",fetch='one')['n']==2

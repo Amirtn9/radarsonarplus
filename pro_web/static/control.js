@@ -49,6 +49,31 @@
   p.append(el('p','در حالت تعمیرات، داده و تغییر وضعیت ثبت می‌شوند و هشدار منابع و قطعی ارسال نمی‌شود.'));
   p.append(button('چرخش توکن VPS و بازنصب امن Agent',async()=>{if(!await window.SonarUI.confirm('Agent با SSH تأییدشده بازنصب و دوباره راه‌اندازی می‌شود. توکن فقط پس از آزمون موفق WSS ثبت می‌شود. ادامه؟'))return;await jsonPost('/api/operations/server/'+sid+'/agent/rotate-token',{confirmed:true});toast('در صف بازنصب امن قرار گرفت؛ نتیجه را در سابقه نصب بررسی کنید.');}));
   for(const [minutes,title] of [[30,'توقف هشدار برای ۳۰ دقیقه'],[0,'پایان تعمیرات']])p.append(button(title,async()=>{const reason=await window.SonarUI.ask('دلیل تغییر حالت تعمیرات:');if(!reason)return;await jsonPost('/api/control/servers/'+sid+'/maintenance',{minutes,reason});toast('حالت تعمیرات ذخیره شد');}));
+  const controls=el('details');
+  controls.append(el('summary','آستانه‌های مصرف منابع این سرور'));
+  p.append(controls);
+  const url='/api/control/servers/'+sid+'/thresholds';
+  const current=await request(url);
+  const form=el('form');form.className='billing-form';
+  form.append(el('p','برای استفاده از آستانهٔ تیم، فیلد را خالی بگذارید.'));
+  const inputs={};
+  for(const [key,title] of Object.entries({cpu_threshold:'CPU',ram_threshold:'RAM',disk_threshold:'دیسک'})){
+   const field=input(form,title+' (درصد)','number');
+   field.required=false;field.min='1';field.max='100';field.step='1';
+   field.placeholder='تنظیم تیم';field.value=current[key]??'';inputs[key]=field;
+  }
+  const save=el('button','ذخیره آستانه‌ها');save.type='submit';form.append(save);
+  controls.append(form);
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   const body={};
+   for(const [key,field] of Object.entries(inputs))if(field.value!=='')body[key]=Number(field.value);
+   save.disabled=true;
+   try{
+    await request(url,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    toast('آستانه‌ها از نمونه بعدی اعمال می‌شوند.');
+   }catch(error){toast(error.message);}finally{save.disabled=false;}
+  };
  }
  async function sessions(){
   const root=document.getElementById('settings'),p=panel(root,'control-sessions','نشست‌ها و دستگاه‌های فعال');

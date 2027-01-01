@@ -134,6 +134,13 @@ def destructive_request(request):
     return (request.method=='DELETE' and (path=='/api/admin/logs' or path.startswith('/api/services/')) or
             request.method=='POST' and (path in ('/api/control/workspaces/transfer','/api/web/logout-all','/api/admin/logs/purge','/api/admin/ip-provider-keys') or path.startswith('/api/operations/') and (path.endswith('/delete') or path.endswith('/rotate-token'))))
 
+class ServerThresholds(BaseModel):
+    model_config={'extra':'forbid'}
+    cpu_threshold:int|None=Field(default=None,strict=True,ge=1,le=100)
+    ram_threshold:int|None=Field(default=None,strict=True,ge=1,le=100)
+    disk_threshold:int|None=Field(default=None,strict=True,ge=1,le=100)
+
+
 class MonitorPolicy(BaseModel):
     interval_seconds:int=Field(default=120,ge=60,le=3600)
     cpu_threshold:int=Field(default=80,ge=1,le=100)
@@ -146,6 +153,35 @@ def policy_router(store,actor,guarded):
     api=APIRouter(prefix='/api/control')
     mapping={'interval_seconds':'observation_interval_seconds','cpu_threshold':'cpu_threshold','ram_threshold':'ram_threshold',
              'disk_threshold':'disk_threshold','cooldown_seconds':'resource_cooldown_seconds'}
+    @api.get('/servers/{sid}/thresholds')
+    async def server_thresholds(sid:int,uid:int=Depends(actor)):
+        def read():
+            owner=store.workspace(uid)
+            row=store.db.execute('SELECT resource_thresholds FROM servers WHERE id=%s AND owner_id=%s',
+                                 (sid,owner),fetch='one')
+            if not row:
+                raise HTTPException(status_code=404,detail='سرور پیدا نشد')
+            return row['resource_thresholds'] or {}
+        return await guarded(read)
+
+    @api.put('/servers/{sid}/thresholds')
+    async def save_thresholds(sid:int,body:ServerThresholds,uid:int=Depends(actor)):
+        def write():
+            from psycopg2.extras import Json
+            owner=store.workspace(uid)
+            store.require(uid,owner,write=True)
+            values=body.model_dump(exclude_none=True)
+            with store.db.get_connection() as (conn,cur):
+                cur.execute("""UPDATE servers SET resource_thresholds=%s
+                    WHERE id=%s AND owner_id=%s RETURNING id""",(Json(values),sid,owner))
+                if not cur.fetchone():
+                    raise HTTPException(status_code=404,detail='سرور پیدا نشد')
+                cur.execute("""INSERT INTO pro_audit(owner_id,actor_id,event,target,detail)
+                    VALUES(%s,%s,'server.thresholds',%s,%s)""",(owner,uid,str(sid),str(values)))
+                conn.commit()
+            return values
+        return await guarded(write)
+
     @api.get('/monitor-policy')
     async def get_policy(uid:int=Depends(actor)):
         def read():

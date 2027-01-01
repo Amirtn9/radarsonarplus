@@ -82,7 +82,8 @@ def install_modules(monkeypatch, events):
            install_observation_reliability=lambda db: events.append("config_observation_reliability"))
     module("billing", install_schema=lambda db: events.append("billing"),
            install_financial_event_dates=lambda db: events.append("financial_event_dates"))
-    module("pro_store", install_schema=lambda db: events.append("pro_store"),
+    module("pro_store", install_resource_thresholds=lambda db: events.append("server_resource_thresholds"),
+           install_schema=lambda db: events.append("pro_store"),
            install_server_alert_preferences=lambda db: events.append("server_alert_preferences"))
     module("web_login",install_schema=lambda db:events.append("web_login"),
            install_security_schema=lambda db:events.append("web_login_security"),
@@ -108,13 +109,13 @@ def test_bot_and_web_share_one_versioned_migration_ledger(monkeypatch):
         "pro_store", "enterprise_services", "enterprise_runtime",
         "subscription_health", "web_login", "monitor_fleet",
         "monitor_fleet_jobs", "agent_traffic", "service_monitor", "web_agent_jobs", "config_alerts", "log_management", "log_reliability", "web_login_security", "billing", "independent_quotas", "account_controls", "product_workflows", "web_session_columns", "operational_history", "config_catalog", "server_alert_preferences",
-        "config_observation_reliability", "financial_event_dates", "scoped_config_identity", "workspace_plan_entitlement", "agent_install_grants",
+        "config_observation_reliability", "financial_event_dates", "scoped_config_identity", "workspace_plan_entitlement", "agent_install_grants", "server_resource_thresholds",
     ]
     assert second == []
     assert events.count("recover_jobs") == 2
     assert len([event for event in events if event != "recover_jobs"]) == len(first)
     assert db.applied[1] == "core_schema"
-    assert len(db.applied) == 28
+    assert len(db.applied) == 29
     assert db.locked is False
     assert any("pg_advisory_lock" in sql for sql, _ in db.sql)
     assert any("pg_advisory_unlock" in sql for sql, _ in db.sql)

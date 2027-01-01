@@ -940,7 +940,7 @@ class Database:
                 last_disk=%s,last_agent_status=%s,last_checked_at=NOW(),agent_last_log=%s,
                 agent_last_seen=CASE WHEN %s THEN to_char(NOW() AT TIME ZONE 'Asia/Tehran','YYYY-MM-DD HH24:MI:SS') ELSE agent_last_seen END
                 WHERE id=%s AND owner_id=%s AND is_active=1 AND sonar_monitor_allowed(owner_id,'servers',id)
-                RETURNING name, (maintenance_until IS NULL OR maintenance_until<=NOW()) AS resources_enabled,
+                RETURNING name, resource_thresholds, (maintenance_until IS NULL OR maintenance_until<=NOW()) AS resources_enabled,
                     (maintenance_until IS NULL OR maintenance_until<=NOW()) AND
                     COALESCE((SELECT value FROM settings WHERE owner_id=servers.owner_id
                               AND key='down_alert_enabled'),'1')='1' AS notify""",
@@ -953,7 +953,7 @@ class Database:
                 return False
             if online:
                 if changed['resources_enabled']:
-                    store.record_resource_alerts(cur,owner,sid,changed['name'],stats)
+                    store.record_resource_alerts(cur,owner,sid,changed['name'],stats,changed['resource_thresholds'])
                 from psycopg2.extras import Json
                 metadata={key:str(stats[key])[:100] for key in ('os_name','os_release','agent_version') if stats.get(key) is not None}
                 for key in ('memory_total_bytes','memory_used_bytes','disk_total_bytes','disk_used_bytes','disk_free_bytes','bytes_sent','bytes_recv','uptime_sec'):
