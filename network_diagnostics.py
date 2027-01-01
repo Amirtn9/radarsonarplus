@@ -62,6 +62,7 @@ def node_result(node, metadata, value):
              'pending' if value is None else 'unavailable')
     return {'node':str(node)[:100],'country_code':label(0).upper(),'country':label(1),'city':label(2),
             'state':state,'received':len(samples),'timeouts':timeouts,'other':other,
+            'icmp_loss_pct':round(100*timeouts/(len(samples)+timeouts),1) if (samples or timeouts) and not other else None,
             'min_ms':round(min(samples),1) if samples else None,
             'avg_ms':round(statistics.mean(samples),1) if samples else None,
             'max_ms':round(max(samples),1) if samples else None}
@@ -121,6 +122,8 @@ def format_ping(data, *, iran_only=False):
             status = f"{n['min_ms']:g}/{n['avg_ms']:g}/{n['max_ms']:g} ms | پاسخ {n['received']}، timeout {n['timeouts']}، دیگر {n['other']}"
         else:
             status = {'timeout':'عدم پاسخ ICMP','pending':'در انتظار پاسخ؛ نامشخص','unavailable':'آزمایش ناموفق/نامشخص'}[state]
+        if n.get('icmp_loss_pct') is not None:
+            status+=f" | بی‌پاسخی ICMP: {n['icmp_loss_pct']:g}% ({n['timeouts']}/{n['received']+n['timeouts']})"
         lines.append(f'{location} ({n["node"]}): {status}')
     if not data['complete']:
         lines.append('⚠️ گزارش جزئی است؛ بعضی نقاط هنوز پاسخ نداده‌اند.')

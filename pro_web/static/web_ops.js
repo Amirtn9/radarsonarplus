@@ -141,6 +141,16 @@
      const ripe=(report.providers||[]).find(r=>r.provider==='RIPEstat'&&r.network?.range);
      if(ripe&&a.network.source!=='RIPEstat'){add(list,'dt','intel-muted','مسیر BGP · RIPEstat');add(list,'dd','', (ripe.network.asn||'نامشخص')+' · '+ripe.network.range).dir='ltr';}
    }
+   const bgp=report.parsabr;
+   if(bgp){
+     const panel=card('مسیرهای شبکه · پارس‌ابر');
+     if(bgp.status==='ok'){
+       add(panel,'p','',[bgp.asn,bgp.name,bgp.country].filter(Boolean).join(' · ')).dir='auto';
+       add(panel,'p','intel-muted','زمان داده BGP: '+bgp.timestamp);
+       if(bgp.incoming.length)add(panel,'p','','نمونه همسایه‌های ورودی AS: '+bgp.incoming.join(', '));
+       add(panel,'p','intel-muted','این گراف مربوط به کل شبکه است و وضعیت لحظه‌ای سرور را نشان نمی‌دهد.');
+     }else add(panel,'p','intel-muted',bgp.status==='quota'?'محدودیت درخواست پارس‌ابر':'داده معتبر دریافت نشد.');
+   }
    const detect=card('تشخیص اتصال و سابقه');
    const sg=add(detect,'div','intel-signals');
    for(const signal of a.signals||[]){
@@ -177,7 +187,7 @@
  }
  window.SonarRenderIPIntel=renderIPIntel;
  for(const [button, endpoint, provider] of [
-   ['web-ip-reputation','ip-reputation','ProxyCheck.io، RIPEstat و منابع کلیددار تنظیم‌شده (IPQS، AbuseIPDB، IPinfo و IPLocation.net)؛ فهرست Tor به‌صورت محلی مقایسه می‌شود'],
+   ['web-ip-reputation','ip-reputation','ProxyCheck.io، RIPEstat و منابع کلیددار تنظیم‌شده (IPQS، AbuseIPDB، IPinfo و IPLocation.net)؛ پارس‌ابر فقط شماره AS را دریافت می‌کند و فهرست Tor به‌صورت محلی مقایسه می‌شود'],
    ['web-network-check','network-check','Check-Host']]){
    id(button)?.addEventListener('click',async e=>{
      const sid=currentServer(),btn=e.currentTarget;

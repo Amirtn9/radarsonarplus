@@ -508,6 +508,77 @@ def _date(value):
     except (ValueError,TypeError):return 'نامشخص'
 
 
+_PARSABR_WINDOW=[]
+_PARSABR_BACKOFF=0.0
+
+
+def _parsabr(asn):
+    """Only query a single origin ASN. Graph edges describe the AS, not an IP route."""
+    global _PARSABR_BACKOFF
+    now=time.monotonic()
+    with _LOCK:
+        _PARSABR_WINDOW[:]=[t for t in _PARSABR_WINDOW if t>now-60]
+        if now<_PARSABR_BACKOFF or len(_PARSABR_WINDOW)>=60:
+            return {'status':'quota'}
+        _PARSABR_WINDOW.append(now)
+    raw,status=_request('https://bgp.parsabr.com/api/v1/asns/'+asn[2:],{})
+    if status=='quota':
+        with _LOCK:
+            _PARSABR_BACKOFF=time.monotonic()+60
+    if raw is None:
+        return {'status':status}
+    graph=_dict(raw.get('graph'))
+    nodes,edges=graph.get('nodes'),graph.get('edges')
+    if not isinstance(nodes,list) or not isinstance(edges,list):
+        return {'status':'invalid_response'}
+    focus=[n for n in nodes if isinstance(n,dict) and n.get('focus') is True]
+    if len(focus)!=1 or focus[0].get('id')!=asn or str(focus[0].get('asn'))!=asn[2:]:
+        return {'status':'invalid_response'}
+    adjacent=[]
+    for edge in edges:
+        if not isinstance(edge,dict) or edge.get('to')!=asn:
+            continue
+        source=edge.get('from')
+        if _public_as_label(source) and source!=asn and source not in adjacent:
+            adjacent.append(source)
+        if len(adjacent)==5:
+            break
+    return {'status':'ok','asn':asn,'name':_safe(focus[0].get('name')),
+            'country':_safe(focus[0].get('cc')),'incoming':adjacent,
+            'timestamp':_date(raw.get('data_timestamp'))}
+
+
+def _public_as_label(value):
+    if not isinstance(value,str) or not value.startswith('AS') or not 3<=len(value)<=12:
+        return False
+    digits=value[2:]
+    if not digits.isascii() or not digits.isdigit() or digits.startswith('0'):
+        return False
+    n=int(digits)
+    return 0<n<4294967295 and not (64496<=n<=65551 or n>=4200000000 or n==23456)
+
+
+def lookup_routed_ip(value):
+    report=lookup_ip(value)
+    ripe=next((r for r in report['providers'] if r['provider']=='RIPEstat' and r['status']=='ok'),None)
+    if ripe and _public_as_label(ripe['network'].get('asn')):
+        asn=ripe['network']['asn']
+        data=_cached('ParsAbr',asn,_parsabr)
+        report['parsabr']={k:data[k] for k in ('status','asn','name','country','incoming','timestamp') if k in data}
+    return report
+
+
+def _parsabr_lines(data):
+    if data.get('status')!='ok':
+        return ['پارس‌ابر · '+_STATUS.get(data.get('status'),'نامشخص')]
+    lines=[f"🛰 پارس‌ابر | {data['asn']} · {data.get('name') or 'نامشخص'}",
+           'زمان داده BGP: '+data['timestamp']]
+    if data['incoming']:
+        lines.append('نمونه همسایه‌های ورودی AS: '+', '.join(data['incoming']))
+    lines.append('گراف کل شبکه است و دسترسی لحظه‌ای سرور را نشان نمی‌دهد.')
+    return lines
+
+
 def format_reputation(report):
     if report['status'] == 'unsupported_target':
         return 'فقط IP عمومی معتبر (IPv4/IPv6) قابل استعلام است.'
@@ -529,6 +600,8 @@ def format_reputation(report):
     routing=next((r['network'] for r in report['providers'] if r['provider']=='RIPEstat' and r.get('network')),None)
     if routing and network.get('source')!='RIPEstat':
         lines.append(f"• مسیر BGP (RIPEstat): {routing.get('asn') or 'نامشخص'} · {routing.get('range') or 'نامشخص'}")
+    if report.get('parsabr'):
+        lines.extend(_parsabr_lines(report['parsabr']))
     lines+=['','🔎 تشخیص اتصال و سابقه']
     for sig in a['signals']:
         if sig['key'] not in ('vpn','proxy','tor','tor_exit','hosting','anonymous','compromised','recent_abuse') and sig['state']=='unknown':continue

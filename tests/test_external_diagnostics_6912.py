@@ -211,3 +211,42 @@ class WebOwnership(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+def test_parsabr_only_receives_single_origin_and_never_changes_risk(monkeypatch):
+    from collections import OrderedDict
+    monkeypatch.setattr(rep,'_CACHE',OrderedDict())
+    monkeypatch.setattr(rep,'_PARSABR_WINDOW',[])
+    monkeypatch.setattr(rep,'_PARSABR_BACKOFF',0)
+    ripe=rep._empty('RIPEstat','ok')
+    ripe['network']={'asn':'AS12345','range':'192.0.2.0/24'}
+    monkeypatch.setattr(rep,'lookup_ip',lambda target:dict(ip=target,status='ok',providers=[ripe]))
+    raw={'graph':{'nodes':[dict(id='AS12345',asn=12345,focus=True,name='Fixture')],
+                  'edges':[{'from':'AS12346','to':'AS12345'},{'from':'AS12345','to':'AS12347'}]},
+         'data_timestamp':'2025-01-01T00:00:00Z'}
+    with patch.object(rep,'_request',return_value=(raw,'ok')) as req:
+        r=rep.lookup_routed_ip('192.0.2.1')
+        assert r['parsabr']['incoming']==['AS12346']
+        assert 'پارس‌ابر' in rep.format_reputation(r)
+        assert rep.analyse(r)['coverage']['scored']==0
+        rep.lookup_routed_ip('192.0.2.2')
+        for invalid in ['AS12345, AS12346','AS64512','AS1?test','AS4294967296']:
+            ripe['network']['asn']=invalid
+            assert 'parsabr' not in rep.lookup_routed_ip('192.0.2.1')
+        req.assert_called_once_with('https://bgp.parsabr.com/api/v1/asns/12345',{})
+        assert rep._parsabr('AS12346')['status']=='invalid_response'
+        req.return_value=(None,'quota')
+        assert rep._parsabr('AS12347')['status']=='quota'
+        assert rep._parsabr('AS12348')['status']=='quota'
+        assert req.call_count==3
+
+
+def test_icmp_unanswered_ratio_excludes_unknown_results():
+    def node(*values):
+        return diag.node_result('fixture',[],[list(values)])
+    row=node(['OK',.02],['OK',.04],['TIMEOUT',1])
+    assert row['icmp_loss_pct']==33.3
+    assert '33.3%' in diag.format_ping({'nodes':[row],'complete':True})
+    assert node(['TIMEOUT',1])['icmp_loss_pct']==100
+    assert node(['OK',.01],['ERROR'])['icmp_loss_pct'] is None
+    assert node()['icmp_loss_pct'] is None

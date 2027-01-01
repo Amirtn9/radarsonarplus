@@ -656,10 +656,10 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if act in ('fullreport','datacenter','checkhost','ipreputation'):
-        from ip_reputation import lookup_ip, format_reputation
+        from ip_reputation import lookup_routed_ip, format_reputation
         await safe_answer(update.callback_query, 'در حال استعلام از API خارجی…')
         message = update.callback_query.message
-        wait_msg = await reply_plain(message,'⏳ در حال تحلیل چندمنبعی IP؛ فقط IP عمومی به سرویس‌های فعال ارسال می‌شود. فهرست Tor به‌صورت محلی مقایسه می‌شود.' if act=='ipreputation' else '⏳ در حال استعلام؛ تنها آدرس عمومی سرور به سرویس خارجی ارسال می‌شود.',operation=act)
+        wait_msg = await reply_plain(message,'⏳ در حال تحلیل چندمنبعی IP؛ فقط IP عمومی به سرویس‌های فعال ارسال می‌شود. پارس‌ابر فقط شماره AS را دریافت می‌کند. فهرست Tor به‌صورت محلی مقایسه می‌شود.' if act=='ipreputation' else '⏳ در حال استعلام؛ تنها آدرس عمومی سرور به سرویس خارجی ارسال می‌شود.',operation=act)
         loop = asyncio.get_running_loop()
         try:
             if act == 'fullreport':
@@ -682,7 +682,7 @@ async def server_actions(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ok, data = await loop.run_in_executor(EXECUTOR, StatsManager.check_host_api, srv['ip'])
                 report = StatsManager.format_check_host_results(data) if ok else f'Check-Host: {data}'
             else:
-                report = format_reputation(await loop.run_in_executor(EXECUTOR, lookup_ip, srv['ip']))
+                report = format_reputation(await loop.run_in_executor(EXECUTOR, lookup_routed_ip, srv['ip']))
         except Exception as exc:
             logger.warning('External server report failed: %s',type(exc).__name__)
             report = 'استعلام ناموفق بود؛ نتیجه نامشخص است. دوباره تلاش کنید.'

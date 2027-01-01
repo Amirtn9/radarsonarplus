@@ -92,9 +92,9 @@ def make_router(store, actor, guarded):
 
     @router.post('/servers/{server_id}/ip-reputation')
     async def server_ip_reputation(server_id: int, uid: int = Depends(actor)):
-        from ip_reputation import lookup_ip, format_reputation
+        from ip_reputation import lookup_routed_ip, format_reputation
         def read():
-            report = lookup_ip(owned_ip(uid, server_id))
+            report = lookup_routed_ip(owned_ip(uid, server_id))
             return {**report, 'text':format_reputation(report)}
         return await guarded(read)
 
